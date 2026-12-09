@@ -324,7 +324,7 @@ The MCP Streamable HTTP transport says servers "MUST validate the `Origin` heade
 - A browser also sends `Origin` on same-origin POSTs, so a page served by the gateway itself must have its own origin on the list too.
 - An empty list (`enabled: true` with no `allowed_origins`) refuses every request that has an `Origin`.
 
-The check also runs on `/health`, `/servers`, `/metrics` and the OAuth metadata route, which send no CORS headers. It sees only requests that carry `Origin`; browsers leave it off same-origin GETs, which is what a page sees after a successful DNS rebind. The [Host check](#host-check-dns-rebinding) below covers those. Refused requests are written to the audit log (when audit is on) and counted in the HTTP metrics (`mcpx_requests_total`, status `4xx`).
+The check also runs on `/health`, `/servers` and `/metrics`, which send no CORS headers. It sees only requests that carry `Origin`; browsers leave it off same-origin GETs, which is what a page sees after a successful DNS rebind. The [Host check](#host-check-dns-rebinding) below covers those. Refused requests are written to the audit log (when audit is on) and counted in the HTTP metrics (`mcpx_requests_total`, status `4xx`).
 
 The default stays `*`. That is fine for rebinding on loopback because of the Host check below.
 
