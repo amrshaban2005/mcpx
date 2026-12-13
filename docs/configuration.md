@@ -120,9 +120,11 @@ mcpx logs a warning at startup and on every reload when the `auth` block has set
 
 A single `auth.token` identifies the caller as client `default`. To give each caller a name for [per-client policies](policy.md#per-client-policies), audit logs and metrics, list them under `auth.clients` (see the example there).
 
-In `oauth` mode mcpx acts as an OAuth 2.1 protected resource server aligned with the [MCP authorization spec](https://modelcontextprotocol.io/specification/draft/basic/authorization): it verifies JWT signatures (RSA `RS*`/`PS*`, ECDSA `ES256`/`ES384`/`ES512`, and Ed25519 `EdDSA`) against the authorization server's JWKS and enforces **audience binding** (RFC 8707): a token is rejected unless its `aud` claim names this gateway, which is the spec's defense against token-passthrough and confused-deputy attacks. It also publishes [RFC 9728](https://datatracker.ietf.org/doc/html/rfc9728) Protected Resource Metadata at `/.well-known/oauth-protected-resource` and advertises it via `WWW-Authenticate` on `401` responses.
+In `oauth` mode mcpx acts as an OAuth 2.1 protected resource server aligned with the [MCP authorization spec](https://modelcontextprotocol.io/specification/draft/basic/authorization): it verifies JWT signatures (RSA `RS*`/`PS*`, ECDSA `ES256`/`ES384`/`ES512`, and Ed25519 `EdDSA`) against the authorization server's JWKS and enforces **audience binding** (RFC 8707): a token is rejected unless its `aud` claim names this gateway, which is the spec's defense against token-passthrough and confused-deputy attacks. It also publishes [RFC 9728](https://datatracker.ietf.org/doc/html/rfc9728) Protected Resource Metadata and advertises its URL via `WWW-Authenticate` on `401` responses.
 
-Browser clients can read `WWW-Authenticate` on `401` responses to discover the protected resource metadata. The metadata endpoint uses the same CORS settings as `/mcp/`, including preflight handling, and remains accessible without credentials so clients can discover the authorization server before logging in.
+The metadata URL inserts `/.well-known/oauth-protected-resource` between the host and the path of `auth.oauth.resource`. For the example below, `https://gateway.example.com/mcp`, the advertised URL is `https://gateway.example.com/.well-known/oauth-protected-resource/mcp`. A resource without a path, or with only `/`, uses `https://gateway.example.com/.well-known/oauth-protected-resource`. The root endpoint also stays available when the resource has a path; both endpoints return the same document, with `resource` exactly as configured.
+
+Browser clients can read `WWW-Authenticate` on `401` responses to discover the protected resource metadata. Both the root and resource-specific metadata endpoints use the same CORS settings as `/mcp/`, including preflight handling, and remain accessible without credentials so clients can discover the authorization server before logging in. Host and Origin checks still apply.
 
 ```yaml
 auth:
@@ -154,7 +156,7 @@ ops:
   require_auth: true     # default false
 ```
 
-With it on, the three endpoints use the same check as `/mcp/` and work with `bearer`, `api_key` and `oauth`: no credentials gives `401`, valid credentials give `200`. The config is rejected unless `auth.enabled` is true and `auth.type` is not `none`. The Origin and Host checks still run first. `/.well-known/oauth-protected-resource` stays open, because clients read it before they have a token. Failed attempts count in `mcpx_auth_failures_total`. `/health` needs the credential too, so a container or load balancer probe that cannot send a header will fail: keep it open, or probe a different way. Any named client in `auth.clients` can read the endpoints; there is no separate ops credential. The setting applies on reload. Scrape config for Prometheus is in [`deploy/prometheus/prometheus.yml`](../deploy/prometheus/prometheus.yml).
+With it on, the three endpoints use the same check as `/mcp/` and work with `bearer`, `api_key` and `oauth`: no credentials gives `401`, valid credentials give `200`. The config is rejected unless `auth.enabled` is true and `auth.type` is not `none`. The Origin and Host checks still run first. The OAuth metadata endpoints, both `/.well-known/oauth-protected-resource` and the resource-specific path, remain accessible without credentials, because clients read them before they have a token. Failed attempts count in `mcpx_auth_failures_total`. `/health` needs the credential too, so a container or load balancer probe that cannot send a header will fail: keep it open, or probe a different way. Any named client in `auth.clients` can read the endpoints; there is no separate ops credential. The setting applies on reload. Scrape config for Prometheus is in [`deploy/prometheus/prometheus.yml`](../deploy/prometheus/prometheus.yml).
 
 ## Secret Injection
 
@@ -314,7 +316,7 @@ mcpx also sends `Access-Control-Expose-Headers: Mcp-Session-Id, WWW-Authenticate
 
 The gateway is the only source of `Access-Control-*` headers on `/mcp/` replies: any that a backend sends in its response headers, including on a `103 Early Hints` reply, are dropped. A backend's trailers are not filtered; browsers ignore trailers for CORS. `WWW-Authenticate` is listed in `Access-Control-Expose-Headers` only when the challenge is the gateway's own. A `WWW-Authenticate` header that comes from a backend is still passed to the client, but the reply then exposes only `Mcp-Session-Id`, so page JavaScript cannot read the backend's challenge.
 
-If you leave out `cors` or set `enabled: false`, mcpx still answers CORS with the defaults above and any origin (`*`); the other fields of a disabled block are ignored. CORS applies to `/mcp/` and `/.well-known/oauth-protected-resource` (when OAuth is enabled); `/health`, `/servers` and `/metrics` send no CORS headers. To restrict origins, set `enabled: true` with an explicit list.
+If you leave out `cors` or set `enabled: false`, mcpx still answers CORS with the defaults above and any origin (`*`); the other fields of a disabled block are ignored. CORS applies to `/mcp/` and both the root and resource-specific OAuth metadata endpoints (when OAuth is enabled); `/health`, `/servers` and `/metrics` send no CORS headers. To restrict origins, set `enabled: true` with an explicit list.
 
 ### Origin check (DNS rebinding)
 

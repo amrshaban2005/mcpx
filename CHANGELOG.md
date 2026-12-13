@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- Fix OAuth metadata discovery when `auth.oauth.resource` contains a path. For `https://gateway.example.com/mcp`, the `401` challenge now advertises `https://gateway.example.com/.well-known/oauth-protected-resource/mcp`, and the gateway serves the metadata there without a token. Previously it advertised `/mcp/.well-known/oauth-protected-resource`, which returned `401`. The root metadata endpoint remains available, and resources without a path keep the same discovery URL. (#228)
+
 ## [0.4.0] - 2026-12-12
 
 This release adds response inspection (`inspection.tool_results`), secret and

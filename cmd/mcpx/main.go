@@ -527,7 +527,27 @@ func assembleHandlerWith(cfg *config.Config, gw *proxy.Gateway, al *audit.Logger
 	// When acting as an OAuth 2.1 resource server, publish RFC 9728 Protected
 	// Resource Metadata so clients can discover the authorization server.
 	if cfg.Auth != nil && cfg.Auth.Enabled && cfg.Auth.Type == "oauth" && cfg.Auth.OAuth != nil {
-		mux.Handle(auth.MetadataPath, corsRoute(auth.ProtectedResourceMetadataHandler(*cfg.Auth.OAuth)))
+		metadataHandler := corsRoute(
+			auth.ProtectedResourceMetadataHandler(*cfg.Auth.OAuth),
+		)
+
+		// Keep the root discovery endpoint available for existing clients.
+		mux.Handle(auth.MetadataPath, metadataHandler)
+
+		metadataURL, err := auth.ProtectedResourceMetadataURL(cfg.Auth.OAuth.Resource)
+		if err != nil {
+			slog.Error("failed to derive OAuth metadata URL", "error", err)
+		} else {
+			metadataPath := metadataURL.EscapedPath()
+			if metadataPath != auth.MetadataPath {
+				// A trailing slash normally registers a subtree in ServeMux.
+				// Metadata should match only the configured discovery path.
+				if strings.HasSuffix(metadataPath, "/") {
+					metadataPath += "{$}"
+				}
+				mux.Handle(metadataPath, metadataHandler)
+			}
+		}
 	}
 
 	// The Host check wraps every route, whether or not the request has an
