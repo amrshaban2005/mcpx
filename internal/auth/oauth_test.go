@@ -188,23 +188,19 @@ func TestOAuth_MiddlewareMissingTokenChallenges(t *testing.T) {
 	}
 }
 
-func TestOAuth_MiddlewareInvalidResourceStillRejectsMissingToken(t *testing.T) {
-	for _, resource := range []string{"https://gateway.example.com/%ZZ", "/mcp"} {
-		t.Run(resource, func(t *testing.T) {
-			h := auth.Middleware(config.AuthConfig{
-				Enabled: true,
-				Type:    "oauth",
-				OAuth:   &config.OAuthConfig{Resource: resource},
-			})(okHandler())
-			rec := httptest.NewRecorder()
-			h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
-			if rec.Code != http.StatusUnauthorized {
-				t.Fatalf("status = %d, want 401", rec.Code)
-			}
-			if got := rec.Header().Get("WWW-Authenticate"); got != "Bearer" {
-				t.Errorf("WWW-Authenticate = %q, want Bearer", got)
-			}
-		})
+func TestOAuth_MiddlewareResourceParseErrorStillRejectsMissingToken(t *testing.T) {
+	h := auth.Middleware(config.AuthConfig{
+		Enabled: true,
+		Type:    "oauth",
+		OAuth:   &config.OAuthConfig{Resource: "https://gateway.example.com/%ZZ"},
+	})(okHandler())
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401", rec.Code)
+	}
+	if got := rec.Header().Get("WWW-Authenticate"); got != "Bearer" {
+		t.Errorf("WWW-Authenticate = %q, want Bearer", got)
 	}
 }
 

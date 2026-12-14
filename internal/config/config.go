@@ -1146,6 +1146,9 @@ func (c *Config) Validate() error {
 			if c.Auth.OAuth.Resource == "" {
 				return fmt.Errorf("auth.oauth.resource is required (the audience tokens must be bound to)")
 			}
+			if err := validateOAuthResource(c.Auth.OAuth.Resource); err != nil {
+				return fmt.Errorf("auth.oauth.resource: %w", err)
+			}
 			if c.Auth.OAuth.JWKSURI == "" {
 				return fmt.Errorf("auth.oauth.jwks_uri is required to verify token signatures")
 			}

@@ -194,16 +194,12 @@ func challenge(resource string) string {
 const MetadataPath = "/.well-known/oauth-protected-resource"
 
 // ProtectedResourceMetadataURL derives the RFC 9728 discovery URL from
-// the configured resource identifier.
+// a resource identifier already validated by config.Config.Validate.
 func ProtectedResourceMetadataURL(resource string) (*url.URL, error) {
 	u, err := url.Parse(resource)
 	if err != nil {
 		return nil, fmt.Errorf("parsing OAuth resource URL: %w", err)
 	}
-	if !u.IsAbs() || u.Host == "" {
-		return nil, fmt.Errorf("OAuth resource must be an absolute URL with a host")
-	}
-
 	escapedPath := u.EscapedPath()
 	if u.Path == "/" && escapedPath == "/" {
 		u.Path = ""

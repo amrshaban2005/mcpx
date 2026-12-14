@@ -1,0 +1,56 @@
+package config
+
+import (
+	"errors"
+	"fmt"
+	"net/url"
+	"strings"
+)
+
+// validateOAuthResource rejects resource identifiers that cannot be advertised
+// safely or served at their exact metadata path. It must not normalize the
+// identifier: the configured value is also the token audience.
+func validateOAuthResource(resource string) error {
+	u, err := url.Parse(resource)
+	if err != nil {
+		// url.Error includes the full URL, whose query may contain credentials.
+		var parseErr *url.Error
+		if errors.As(err, &parseErr) {
+			err = parseErr.Err
+		}
+		return fmt.Errorf("invalid URL: %w", err)
+	}
+	if !u.IsAbs() || u.Host == "" {
+		return fmt.Errorf("must be an absolute URL with a host")
+	}
+	// RFC 8707 forbids fragments. Checking the delimiter also catches an
+	// empty fragment, which url.Parse does not retain in URL.Fragment.
+	if strings.Contains(resource, "#") {
+		return fmt.Errorf("must not contain a fragment")
+	}
+	// The discovery URL is embedded in a quoted WWW-Authenticate parameter.
+	// Percent-encoded quotes and backslashes remain safe in that header.
+	if strings.ContainsAny(u.RawQuery, "\"\\") {
+		return fmt.Errorf("query must not contain literal double quotes or backslashes; use percent-encoding")
+	}
+	if _, err := url.QueryUnescape(u.RawQuery); err != nil {
+		return fmt.Errorf("query contains invalid percent-encoding: %w", err)
+	}
+
+	path := u.EscapedPath()
+	if strings.Contains(path, "//") {
+		return fmt.Errorf("path must not contain consecutive slashes")
+	}
+	// Inspect each segment separately so an escaped slash stays part of its
+	// segment, while encoded dot segments cannot evade the check.
+	for _, escapedSegment := range strings.Split(path, "/") {
+		segment, err := url.PathUnescape(escapedSegment)
+		if err != nil {
+			return fmt.Errorf("path contains invalid percent-encoding: %w", err)
+		}
+		if segment == "." || segment == ".." {
+			return fmt.Errorf("path must not contain dot segments")
+		}
+	}
+	return nil
+}

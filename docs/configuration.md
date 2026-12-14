@@ -124,6 +124,8 @@ In `oauth` mode mcpx acts as an OAuth 2.1 protected resource server aligned with
 
 The metadata URL inserts `/.well-known/oauth-protected-resource` between the host and the path of `auth.oauth.resource`. For the example below, `https://gateway.example.com/mcp`, the advertised URL is `https://gateway.example.com/.well-known/oauth-protected-resource/mcp`. A resource without a path, or with only `/`, uses `https://gateway.example.com/.well-known/oauth-protected-resource`. The root endpoint also stays available when the resource has a path; both endpoints return the same document, with `resource` exactly as configured.
 
+`auth.oauth.resource` must be an absolute URL with a host and no fragment (`#tools` or even a trailing `#`). Queries are allowed, but literal double quotes (`"`), backslashes (`\`) and invalid percent-encoding in a query are rejected; use `%22` for a quote and `%5C` for a backslash. The path must not contain consecutive slashes or whole `.` or `..` segments, including percent-encoded dot segments, because those paths can be normalized to a different metadata URL. Valid queries and escaped path characters stay exactly as configured. These checks run when loading the configuration: an invalid resource prevents startup, and a rejected reload keeps the previous configuration running.
+
 Browser clients can read `WWW-Authenticate` on `401` responses to discover the protected resource metadata. Both the root and resource-specific metadata endpoints use the same CORS settings as `/mcp/`, including preflight handling, and remain accessible without credentials so clients can discover the authorization server before logging in. Host and Origin checks still apply.
 
 ```yaml
