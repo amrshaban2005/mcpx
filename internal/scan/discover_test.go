@@ -137,10 +137,78 @@ servers:
 	}
 }
 
+func TestDiscoverKeepsOpenAPIBackendsWithDifferentSpecsAndNoURL(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "mcpx.yaml")
+	cfg := `servers:
+  - name: notes
+    transport: openapi
+    openapi:
+      spec: http://spec.internal/first.yaml
+      allow_http_spec: true
+  - name: notes
+    transport: openapi
+    openapi:
+      spec: http://spec.internal/second.yaml
+      allow_http_spec: true
+`
+	if err := os.WriteFile(p, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	servers, files, err := Discover([]string{p})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) != 1 || files[0].Servers != 2 {
+		t.Fatalf("config files = %+v", files)
+	}
+	if len(servers) != 2 {
+		t.Fatalf("different OpenAPI specs with no backend URL were collapsed: %+v", servers)
+	}
+
+	seen := map[string]bool{}
+	for _, server := range servers {
+		if server.Name != "notes" || server.URL != "" || server.Transport != "http" {
+			t.Errorf("unexpected discovered server: %+v", server)
+		}
+		seen[server.OpenAPISpec] = true
+	}
+	for _, spec := range []string{
+		"http://spec.internal/first.yaml",
+		"http://spec.internal/second.yaml",
+	} {
+		if !seen[spec] {
+			t.Errorf("spec %q was not retained: %+v", spec, servers)
+		}
+	}
+}
+
 func TestServerJSONOmitsSecrets(t *testing.T) {
-	s := Server{Name: "x", Transport: "stdio", Command: "c", Env: map[string]string{"TOKEN": "s3cret"}, Headers: map[string]string{"Authorization": "Bearer s3cret"}}
-	b, _ := json.Marshal(s)
-	if strings.Contains(string(b), "s3cret") {
-		t.Fatalf("secret leaked: %s", b)
+	const specURL = "https://spec-user:spec-password@spec.example.test/private/spec.yaml?token=spec-token#secret-fragment"
+	s := Server{
+		Name:        "x",
+		Transport:   "stdio",
+		Command:     "c",
+		Env:         map[string]string{"TOKEN": "s3cret"},
+		Headers:     map[string]string{"Authorization": "Bearer s3cret"},
+		OpenAPISpec: specURL,
+	}
+	b, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{
+		"s3cret",
+		"spec-password",
+		"spec-token",
+		"secret-fragment",
+		"spec.example.test",
+	} {
+		if strings.Contains(string(b), secret) {
+			t.Errorf("server JSON leaks %q: %s", secret, b)
+		}
+	}
+	if strings.Contains(string(b), specURL) {
+		t.Fatalf("server JSON includes the OpenAPI spec URL: %s", b)
 	}
 }

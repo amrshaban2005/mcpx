@@ -70,7 +70,7 @@ var Rules = []Rule{
 	{"MCPX012", "high-risk-capability", SevInfo, "Tool name suggests it can execute code, delete data, or move money, or the server marks it destructive (destructiveHint). Consider an mcpx policy."},
 	{"MCPX013", "unsafe-tool-name", SevHigh, "Tool name contains path traversal, path separators, control characters, mixed-script look-alikes, or fullwidth characters."},
 	{"MCPX014", "unpinned-package", SevMedium, "A stdio server is started through npx, uvx, pipx, docker run or a similar launcher without an exact version, so whatever is published under that name runs on every start."},
-	{"MCPX015", "insecure-transport", SevMedium, "A remote server URL uses plain http to a non-loopback host, so tool calls, results and any headers travel in clear text (high when the entry sets headers)."},
+	{"MCPX015", "insecure-transport", SevMedium, "A remote backend URL or OpenAPI spec URL uses plain http to a non-loopback host. Backend calls and configured headers travel in clear text (high when headers are set); an OpenAPI spec can be read or changed in transit (medium)."},
 }
 
 func rule(name string) Rule {

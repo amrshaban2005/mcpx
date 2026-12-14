@@ -143,13 +143,24 @@ looks like a package name.
 
 ## MCPX015 insecure-transport
 
-A remote server URL uses `http://` and the host is not `localhost`,
-`127.0.0.0/8` or `::1`. Tool calls, their results and any headers travel in
-clear text, so anyone on the network path can read or change them. The
-finding is medium, and high when the entry also sets `headers`, because those
-usually carry a credential (an `Authorization` token, say) that is then sent
-in clear text. Header values are never shown in the finding, and the URL is
-shown as scheme and host only, since some servers put a token in the path.
+A remote backend `url` or `openapi.spec` URL uses `http://` and the host
+is not `localhost`, `127.0.0.0/8` or `::1`.
 
-Use the server's `https://` URL. If it only speaks plain http, reach it over a
-tunnel or VPN, or run it on the same machine and connect through loopback.
+For a backend `url`, tool calls, results and configured headers travel in
+clear text. The finding is medium, and high when the backend entry sets
+`headers`, because those often carry credentials that would then be sent in
+clear text.
+
+A remote `openapi.spec` URL is a separate check and is always medium.
+The spec document can be read or changed in transit. Configured backend
+headers are sent to the REST API, not to the spec fetch, and do not raise
+the spec finding's severity. A remote HTTP spec must also explicitly set
+`openapi.allow_http_spec: true` to pass configuration validation.
+
+A configuration can therefore produce two MCPX015 findings: one for an
+insecure backend URL and one for an insecure OpenAPI spec URL. Header values
+are never shown. URL evidence is restricted to scheme and host, since paths
+and query strings can contain credentials.
+
+Use HTTPS for both the backend and the spec. If a service only speaks plain
+HTTP, reach it over a tunnel or VPN, or use loopback where appropriate.

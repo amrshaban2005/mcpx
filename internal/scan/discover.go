@@ -28,7 +28,9 @@ type Server struct {
 	CleanEnv  bool              `json:"-"` // stdio: start from a minimal environment
 	EnvAllow  []string          `json:"-"` // stdio: extra variables kept when CleanEnv is set
 	URL       string            `json:"url,omitempty"`
-	Headers   map[string]string `json:"-"` // never serialized: often holds credentials
+	// OpenAPISpec is retained for config-only checks; it may contain URL secrets.
+	OpenAPISpec string            `json:"-"`
+	Headers     map[string]string `json:"-"` // never serialized: often holds credentials
 	// Skip, when set, explains why the server cannot be scanned (an
 	// unsupported transport, say). It is reported instead of connected to.
 	Skip string `json:"skip,omitempty"`
@@ -55,6 +57,9 @@ func (s Server) identity() string {
 		}
 		sort.Strings(env)
 		return "stdio\x00" + s.Dir + "\x00" + s.Command + "\x00" + strings.Join(s.Args, "\x00") + "\x00\x00" + strings.Join(env, "\x00")
+	}
+	if s.OpenAPISpec != "" {
+		return "http\x00" + s.URL + "\x00openapi-spec\x00" + s.OpenAPISpec
 	}
 	return "http\x00" + s.URL
 }
@@ -210,6 +215,9 @@ func loadMCPXConfig(path string) ([]Server, error) {
 			s.CleanEnv, s.EnvAllow = sc.InheritEnv != nil && !*sc.InheritEnv, sc.EnvAllow
 		case "openapi":
 			s.Transport = "http"
+			if sc.OpenAPI != nil {
+				s.OpenAPISpec = sc.OpenAPI.Spec
+			}
 			// Headers go on every upstream REST call; insecure-transport needs them to rate an
 			// http:// `url` that carries credentials as high. They are never serialized.
 			s.URL, s.Headers = sc.URL, sc.Headers

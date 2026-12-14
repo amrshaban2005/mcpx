@@ -23,7 +23,7 @@ No Go toolchain needed: the script downloads the release binary for your OS and 
 | `oversized-description`, `high-risk-capability` | low / info | Very long descriptions; tools whose name says they run commands, delete data, or move money, or that the server marks `destructiveHint` |
 | `unsafe-tool-name` | high | Path traversal, path separators, control characters, mixed-script look-alikes and fullwidth characters in tool names. |
 | `unpinned-package` | medium | A stdio server started through `npx`, `uvx`, `pipx run`, `docker run` or a similar launcher with no exact version, so the latest release runs on every start. Read from the config, so it also covers servers that failed to start |
-| `insecure-transport` | medium / high | A remote server reached over plain `http://` to a non-loopback host; high when the entry also sends `headers` |
+| `insecure-transport` | medium / high | A remote backend reached over plain `http://` to a non-loopback host (high when the entry also sends `headers`), or a remote OpenAPI spec URL over plain `http://` (always medium) |
 
 Output of `mcpx scan examples/scan/mcp.json` (the demo servers below), as printed by the text report:
 

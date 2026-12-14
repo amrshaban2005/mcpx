@@ -51,6 +51,7 @@ Real output of `mcpx scan examples/scan/mcp.json`; the second demo server (`note
 ## Contents
 
 - [What mcpx does](#what-mcpx-does)
+- [Status and limits](#status-and-limits)
 - [Install](#install)
 - [Quick start](#quick-start)
 - [Scan the servers you already use](#scan-the-servers-you-already-use)
@@ -58,6 +59,7 @@ Real output of `mcpx scan examples/scan/mcp.json`; the second demo server (`note
 - [Configuration](#configuration)
 - [Documentation](#documentation)
 - [Contributing](#contributing)
+- [Help wanted](#help-wanted)
 - [Security](#security)
 - [License](#license)
 
@@ -88,6 +90,16 @@ MCP client (Claude, Cursor, ...)
 Server A    Server B
 (filesystem)  (database)
 ```
+
+## Status and limits
+
+mcpx is a 0.x project, and defaults can still change between releases: 0.4.0 tightened several (see the [CHANGELOG](CHANGELOG.md) intro for 0.4.0 and "Upgrading from 0.3.x"). These are the limits to know before you rely on mcpx:
+
+- **No sandboxing.** mcpx is a network gateway, not a runtime. It does not isolate or sandbox your MCP servers ([security model](docs/security-model.md#non-goals-by-design)). A stdio server runs as a child process of mcpx and by default gets mcpx's whole environment; set `inherit_env: false` to change that ([configuration](docs/configuration.md#stdio-child-environment)).
+- **A clean scan is not proof.** `mcpx scan` flags suspicious tool definitions with fixed rules, so a clean result does not mean a server is safe ([security model](docs/security-model.md#non-goals-by-design)).
+- **Output filtering matches known patterns only.** The opt-in tool result scan is a best-effort filter with no LLM. A paraphrase, another language, a homoglyph spelling or an instruction split over several results gets through ([security model](docs/security-model.md#tool-result-scan)).
+- **Pinning does not catch a tool that is bad on first sight.** If a tool is malicious the first time mcpx sees it, pinning pins it as it is. The gateway's baseline is kept in memory and is lost on restart ([security model](docs/security-model.md#non-goals-by-design)).
+- **A scan starts your servers.** `mcpx scan` starts every stdio server it lists, just as your client would, and connects to every http server, so only scan configs you would run anyway ([scanning](docs/scanning.md)).
 
 ## Install
 
@@ -369,6 +381,12 @@ Contributions are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) covers setup, the 
 ```bash
 make check    # build, vet, test, lint, govulncheck
 ```
+
+## Help wanted
+
+- [Good first issues](https://github.com/rohitgollarahalli/mcpx/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)
+- [Help wanted](https://github.com/rohitgollarahalli/mcpx/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22)
+- [Roadmap: what we are working on and where to help (#103)](https://github.com/rohitgollarahalli/mcpx/issues/103)
 
 ## Security
 
