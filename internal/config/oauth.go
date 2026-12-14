@@ -23,6 +23,11 @@ func validateOAuthResource(resource string) error {
 	if !u.IsAbs() || u.Host == "" {
 		return fmt.Errorf("must be an absolute URL with a host")
 	}
+	// The discovery URL is advertised to unauthenticated clients. Never
+	// allow credentials from the configured resource to appear in it.
+	if u.User != nil {
+		return fmt.Errorf("must not contain userinfo")
+	}
 	// RFC 8707 forbids fragments. Checking the delimiter also catches an
 	// empty fragment, which url.Parse does not retain in URL.Fragment.
 	if strings.Contains(resource, "#") {
