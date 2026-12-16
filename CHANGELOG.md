@@ -8,6 +8,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Prometheus alert rules for gateway availability, backend circuit breakers, 5xx ratios, policy denial spikes, authentication failures, DLP findings and slow requests. The observability Compose demo loads the rules automatically; `docs/observability.md` documents thresholds and loading them into an existing Prometheus. A Go test checks alert metric names against the collector output (#212).
+
 - `mcpx scan`: MCPX015 reports remote, non-loopback HTTP OpenAPI spec URLs as separate medium-severity findings, regardless of backend headers. OpenAPI backends that differ only by spec URL are listed separately even when their backend `url` is unset, and `--fail-on medium` now fails for a plain-HTTP spec. Finding evidence contains only the scheme and host.
 
 ### Fixed

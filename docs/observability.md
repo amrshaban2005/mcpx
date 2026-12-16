@@ -40,6 +40,38 @@ open http://localhost:3000        # Grafana, dashboard pre-loaded (admin/admin t
 
 Already running Prometheus + Grafana? Point Prometheus at mcpx's `/metrics` (see [`deploy/prometheus/prometheus.yml`](../deploy/prometheus/prometheus.yml)), then import the JSON via **Dashboards → New → Import** and pick your Prometheus datasource. A unit test fails if a panel queries a metric the gateway no longer exposes, so the dashboard can't silently rot.
 
+## Alerts
+
+Ready-made Prometheus rules ship in [`deploy/prometheus/alerts.yml`](../deploy/prometheus/alerts.yml). Thresholds are starting points; tune them for your traffic and latency expectations.
+
+| Alert | Fires when | Severity |
+|---|---|---|
+| `McpxDown` | Prometheus cannot scrape mcpx for 2 minutes. | critical |
+| `McpxBackendBreakerOpen` | A backend's circuit breaker stays open for 2 minutes. | critical |
+| `McpxHighErrorRatio` | More than 5% of a backend's requests return 5xx over the last 10 minutes. | warning |
+| `McpxPolicyDenialsSpike` | A backend's denial rate over the last 5 minutes exceeds 3 times its rate over the preceding 30 minutes, with at least 10 estimated denials in the last 5 minutes. A missing baseline is treated as zero. | warning |
+| `McpxAuthFailures` | More than 10 estimated authentication failures per 5-minute window, sustained for 5 minutes. | warning |
+| `McpxSecretsInTraffic` | A DLP finding counter increases within the last 5 minutes. | critical |
+| `McpxSlowRequests` | A backend's estimated p95 latency over 5-minute windows stays above 1,000 milliseconds for 10 minutes. | warning |
+
+The rules keep each gateway instance separate. DLP counters appear only after a finding; an increase needs at least two scraped samples, so the first finding in a new series can be missed.
+
+The Compose demo loads the rules automatically:
+
+```bash
+docker compose --profile observability up --build
+open http://localhost:9090/alerts
+```
+
+For an existing Prometheus, copy or mount `alerts.yml` to `/etc/prometheus/alerts.yml` on the Prometheus host or inside its container. Add this top-level entry to its configuration (or append the path to an existing `rule_files` list):
+
+```yaml
+rule_files:
+  - /etc/prometheus/alerts.yml
+```
+
+Scrape mcpx's `/metrics` with `job_name: mcpx`, or update the rules' `job="mcpx"` selectors to match your scrape job. Reload or restart Prometheus, then check its `/alerts` page.
+
 ## Distributed Tracing (OpenTelemetry)
 
 Emit one OpenTelemetry span per request, exported over **OTLP/HTTP** to Jaeger, Tempo, Grafana, or any OTLP collector. Each request produces a root `mcpx.request` span with child spans for policy evaluation (`mcpx.policy`) and the backend call (`mcpx.proxy`), tagged with the server, MCP method, tool, client, and allow/deny decision. Inbound W3C `traceparent` headers are honored and trace context is propagated to instrumented HTTP backends, so a single trace spans the caller, the gateway, and the upstream server.
