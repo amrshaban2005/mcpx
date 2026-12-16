@@ -48,13 +48,17 @@ Ready-made Prometheus rules ship in [`deploy/prometheus/alerts.yml`](../deploy/p
 |---|---|---|
 | `McpxDown` | Prometheus cannot scrape mcpx for 2 minutes. | critical |
 | `McpxBackendBreakerOpen` | A backend's circuit breaker stays open for 2 minutes. | critical |
-| `McpxHighErrorRatio` | More than 5% of a backend's requests return 5xx over the last 10 minutes. | warning |
+| `McpxHighErrorRatio` | More than 5% of a backend's requests return 5xx over the last 10 minutes, with at least 20 estimated requests in that window; both conditions hold for 5 minutes. | warning |
 | `McpxPolicyDenialsSpike` | A backend's denial rate over the last 5 minutes exceeds 3 times its rate over the preceding 30 minutes, with at least 10 estimated denials in the last 5 minutes. A missing baseline is treated as zero. | warning |
 | `McpxAuthFailures` | More than 10 estimated authentication failures per 5-minute window, sustained for 5 minutes. | warning |
 | `McpxSecretsInTraffic` | A DLP finding counter increases within the last 5 minutes. | critical |
 | `McpxSlowRequests` | A backend's estimated p95 latency over 5-minute windows stays above 1,000 milliseconds for 10 minutes. | warning |
 
 The rules keep each gateway instance separate. DLP counters appear only after a finding; an increase needs at least two scraped samples, so the first finding in a new series can be missed.
+
+`mcpx_breaker_state` only updates when a request finishes. On an idle backend, it can remain at `1` (open) after the cooldown expires, so `McpxBackendBreakerOpen` can keep firing until the next request updates the metric.
+
+`mcpx_request_duration_ms` measures the whole request, including the lifetime of a Server-Sent Events (SSE) stream. Long-lived streams contribute their duration when the request finishes and can cause `McpxSlowRequests` to fire even when individual tool calls are fast. The histogram has no method label, so the alert cannot separate stream requests from tool calls.
 
 The Compose demo loads the rules automatically:
 
