@@ -752,9 +752,10 @@ func metricsMiddleware(mc *metrics.Collector, configured map[string]bool, next h
 		start := time.Now()
 		rw := &responseWriter{ResponseWriter: w, statusCode: http.StatusOK}
 
+		// The gateway rewrites the shared URL when forwarding to a backend.
+		server := metricServer(configured, r.URL.Path)
 		next.ServeHTTP(rw, r)
 
-		server := metricServer(configured, r.URL.Path)
 		method := metricMethod(r, true)
 
 		mc.RecordRequest(server, method, rw.statusCode, time.Since(start))
