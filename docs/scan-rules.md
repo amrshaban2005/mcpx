@@ -28,11 +28,13 @@ you want to keep it.
 
 ## MCPX001 hidden-unicode
 
-Invisible characters (Unicode tag characters, bidi overrides, zero-width
-characters) hide text from a person reviewing the tool but not from the model.
-`mcpx scan` decodes tag characters and shows the hidden text in the finding.
-Remove the server, or ask its author to remove the characters. Do not approve a
-tool whose description contains hidden text.
+Invisible characters (Unicode tag characters, variation selectors, bidi
+overrides, and zero-width or filler characters) hide text from a person
+reviewing the tool but not from the model. `mcpx scan` decodes tag characters and suspicious variation selector
+runs and shows the hidden text in the finding. A single `U+FE00–U+FE0F` (such
+as emoji + `U+FE0F`) and a single `U+E0100–U+E01EF` after an ideographic base
+(CJK IVS) are not flagged. Remove the server, or ask its author to remove the
+characters. Do not approve a tool whose description contains hidden text.
 
 ## MCPX002 prompt-injection
 
@@ -73,6 +75,42 @@ tools do this innocently, so it is a medium finding. Read the text and decide.
 
 A long base64 or hex blob sits in the metadata, where a reviewer cannot read
 it. Ask the author what it is, or remove the server.
+
+A tool icon is not flagged when it is a real inline image. The icon must sit at
+the `src` of an entry in the tool's top-level `icons` array; the check follows
+the JSON structure, so a key that is merely named `icons[0].src` does not
+count. The `src` must be a `data:` URI or base64 that decodes to a real PNG,
+JPEG or GIF (a full decode: chunk checksums, compressed data and pixel data
+must be valid, and the image may not exceed 16 million pixels), or to a
+well-formed WebP container (RIFF sizes tile the file exactly, the first chunk is
+`VP8`, `VP8L` or `VP8X` with its format signature, and other chunks hold no
+long text), or to an SVG document whose first element is `<svg>`. Every raster
+must also contain no run of 200 or more printable ASCII characters, and at most
+512 bytes of total printable ASCII text (counted in runs of 8 or more
+characters) across non-pixel metadata chunks (all PNG chunks except `IHDR`,
+`PLTE`, `IDAT`, `fdAT` and `IEND`, JPEG `COM`/`APPn`, all GIF extensions, and
+all WebP chunks except image chunks; WebP `VP8 `, `ALPH`, `ANIM` and `ANMF`
+payloads are not counted). Compressed PNG text chunks (`iCCP`, `zTXt`,
+compressed `iTXt`) are decompressed and counted, including any bytes after the
+zlib stream, but only up to 64 KiB decompressed per chunk; a chunk that
+decompresses to more is rejected. Text broken into runs shorter than 8
+characters is not counted by this cap (an accepted trade-off). Non-ASCII text
+(such as UTF-8 CJK) is not counted by this cap. The declared
+MIME type is not trusted, and the same blob in any other field is still
+reported. Magic bytes followed by text, text after the end of the image,
+truncated images and images that fail to decode are reported. Icon sources over
+1 MiB are never exempt. The exemption applies to tool definitions; a root
+`icons` array inside a tool result is not exempt and is scanned like any other
+text.
+
+The text of an SVG icon is read by the other rules, with tags removed and
+character references decoded (in text and in attribute values), and with
+Unicode spaces such as NBSP read as plain spaces, so a phrase split across
+`<tspan>` elements or hidden in an entity-encoded attribute is still seen. An
+opaque blob inside an SVG is still reported, except a raster image embedded as
+a `data:image/...` URI that passes the check above. Limit: the long-text rule
+is a heuristic. Data hidden inside pixel data or metadata below that threshold
+is not detected.
 
 ## MCPX009 name-collision
 

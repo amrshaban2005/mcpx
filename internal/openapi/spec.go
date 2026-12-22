@@ -49,7 +49,8 @@ type param struct {
 	required    bool
 	description string
 	schema      map[string]any // resolved JSON Schema (never nil)
-	explode     bool           // query arrays: repeat the key (true) or comma-join (false)
+	explode     bool           // query arrays: repeat the key (true) or join with sep (false)
+	sep         string         // query array separator when explode is false (default ",")
 }
 
 type requestBody struct {
@@ -208,17 +209,28 @@ func (s *Spec) parseParams(v any) ([]param, error) {
 				continue
 			}
 		}
-		p := param{name: name, in: in, explode: true}
+		p := param{name: name, in: in, explode: true, sep: ","}
 		p.required, _ = pm["required"].(bool)
 		if in == "path" {
 			p.required = true
 		}
 		p.description, _ = pm["description"].(string)
-		if ex, ok := pm["explode"].(bool); ok {
-			p.explode = ex
+		explode, explodeSet := pm["explode"].(bool)
+		if explodeSet {
+			p.explode = explode
 		}
 		if style, ok := pm["style"].(string); ok && style != "form" && in == "query" {
-			p.explode = false
+			// explode defaults to true only for style form; an explicit
+			// value in the spec wins for every style.
+			if !explodeSet {
+				p.explode = false
+			}
+			switch style {
+			case "pipeDelimited":
+				p.sep = "|"
+			case "spaceDelimited":
+				p.sep = " "
+			}
 		}
 		p.schema = s.schemaOf(pm["schema"])
 		if p.schema == nil {

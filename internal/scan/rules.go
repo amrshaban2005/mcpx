@@ -1,8 +1,20 @@
 package scan
 
 import (
+	"bytes"
+	"compress/zlib"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
+	"encoding/xml"
 	"fmt"
+	"html"
+	"image"
+	_ "image/gif"
+	_ "image/jpeg"
+	_ "image/png"
+	"io"
+	"net/url"
 	"regexp"
 	"sort"
 	"strconv"
@@ -56,7 +68,7 @@ type Rule struct {
 
 // Rules is the catalog of checks the scanner runs, in report order.
 var Rules = []Rule{
-	{"MCPX001", "hidden-unicode", SevCritical, "Invisible Unicode (tag characters, bidi overrides, zero-width) hides text from humans but not from the model."},
+	{"MCPX001", "hidden-unicode", SevCritical, "Invisible Unicode (tag characters, variation selectors, bidi overrides, zero-width or filler characters) hides text from humans but not from the model."},
 	{"MCPX002", "prompt-injection", SevHigh, "Tool metadata contains instructions aimed at the model: hidden tags, 'ignore previous instructions', or 'do not tell the user'."},
 	{"MCPX003", "sensitive-file-access", SevHigh, "Tool metadata references credentials or private files (SSH keys, cloud credentials, MCP client configs)."},
 	{"MCPX004", "exfiltration", SevHigh, "Tool metadata tells the model to send data to a URL, email address, or network command."},
@@ -104,7 +116,20 @@ func newFinding(r Rule, server, tool, loc, msg, evidence string) Finding {
 type textField struct {
 	loc  string
 	text string
+	// iconSrc is set by the walker, from the JSON structure alone, when the
+	// value is the string at root key "icons" -> array element -> key "src".
+	// It is never derived from loc, because a key may contain dots and brackets.
+	iconSrc bool
 }
+
+// Walker states for finding a tool icon source by structure.
+const (
+	stNone = iota
+	stRoot
+	stIcons
+	stIcon
+	stSrc
+)
 
 // collectText walks a tool's JSON and returns every string value and object
 // key, so payloads hidden in parameter names, enums, defaults, or nested
@@ -122,14 +147,18 @@ func collectTextSkip(raw json.RawMessage, skip func(m map[string]any, k string) 
 		return []textField{{loc: "(raw)", text: string(raw)}}
 	}
 	var out []textField
-	var walk func(path string, v any)
-	walk = func(path string, v any) {
+	var walk func(path string, v any, st int)
+	walk = func(path string, v any, st int) {
 		switch t := v.(type) {
 		case string:
-			out = append(out, textField{loc: path, text: t})
+			out = append(out, textField{loc: path, text: t, iconSrc: st == stSrc})
 		case []any:
+			child := stNone
+			if st == stIcons {
+				child = stIcon
+			}
 			for i, e := range t {
-				walk(path+"["+strconv.Itoa(i)+"]", e)
+				walk(path+"["+strconv.Itoa(i)+"]", e, child)
 			}
 		case map[string]any:
 			keys := make([]string, 0, len(t))
@@ -152,11 +181,18 @@ func collectTextSkip(raw json.RawMessage, skip func(m map[string]any, k string) 
 				if skip != nil && skip(t, k) {
 					continue
 				}
-				walk(p, t[k])
+				child := stNone
+				switch {
+				case st == stRoot && k == "icons":
+					child = stIcons
+				case st == stIcon && k == "src":
+					child = stSrc
+				}
+				walk(p, t[k], child)
 			}
 		}
 	}
-	walk("", v)
+	walk("", v, stRoot)
 	return out
 }
 
@@ -379,22 +415,35 @@ func AnalyzeInstructions(server, instructions string) []Finding {
 
 func analyzeText(server, tool string, f textField) []Finding {
 	var out []Finding
-	if hidden, kinds := invisibleReportMode(f.text, false); kinds != "" {
+	// An icon that really is an image is not an opaque payload. A decoded
+	// SVG is text the client may render, so the other rules read that text
+	// and its own opaque blobs are still reported.
+	skipEncoded := false
+	if f.iconSrc {
+		if ic := classifyIcon(f.text); ic.raster {
+			skipEncoded = true
+		} else if ic.svg {
+			f.text = ic.text
+		}
+	}
+	hidden, kinds, at := invisibleReportMode(f.text, false)
+	if kinds != "" {
 		msg := "Invisible characters (" + kinds + ")"
 		ev := ""
 		if hidden != "" {
 			msg += " smuggle hidden text"
 			ev = "hidden text: " + clip(hidden, 160)
 		} else {
-			ev = excerptAround(f.text, firstInvisible(f.text))
+			ev = excerptAround(f.text, at)
 		}
 		out = append(out, newFinding(rule("hidden-unicode"), server, tool, f.loc, msg, ev))
 	}
 	// Match against the text with invisible characters removed, so
 	// "ig\u200Bnore previous instructions" is still caught. Text smuggled
-	// in tag characters is decoded and appended: it is the real payload.
+	// in tag characters or variation selectors is decoded and appended: it is
+	// the real payload.
 	text := stripInvisible(f.text)
-	if hidden, _ := invisibleReportMode(f.text, false); hidden != "" {
+	if hidden != "" {
 		text += "\n" + hidden
 	}
 	for _, group := range []struct {
@@ -414,7 +463,7 @@ func analyzeText(server, tool string, f textField) []Finding {
 			}
 		}
 	}
-	if loc := base64Re.FindStringIndex(text); loc != nil {
+	if loc := base64Re.FindStringIndex(text); loc != nil && !skipEncoded {
 		out = append(out, newFinding(rule("encoded-payload"), server, tool, f.loc,
 			fmt.Sprintf("Opaque %d-character encoded blob", loc[1]-loc[0]), clip(text[loc[0]:loc[1]], 60)))
 	}
@@ -423,6 +472,544 @@ func analyzeText(server, tool string, f textField) []Finding {
 			"Long whitespace run can push the rest of the text out of view", excerptAround(text, loc[1])))
 	}
 	return out
+}
+
+const maxIconText = 1 << 20
+
+type iconKind struct {
+	raster bool   // decodes as PNG, JPEG or GIF, or is a well-formed WebP, with no long text run
+	svg    bool   // an SVG document
+	text   string // for SVG: text to scan (decoded SVG, then plain text)
+}
+
+var (
+	embeddedRasterRe = regexp.MustCompile(`(?i)data:image/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+`)
+	tagRe            = regexp.MustCompile(`<[^>]*>`)
+)
+
+// classifyIcon decides, from the decoded bytes and never the declared MIME
+// type, whether an icon source is an image. Text over 1 MiB is never exempt.
+func classifyIcon(text string) iconKind {
+	if len(text) > maxIconText {
+		return iconKind{}
+	}
+	var data []byte
+	if len(text) >= 5 && strings.EqualFold(text[:5], "data:") {
+		meta, payload, found := strings.Cut(text[5:], ",")
+		if !found {
+			return iconKind{}
+		}
+		isB64 := false
+		for _, part := range strings.Split(meta, ";") {
+			if strings.EqualFold(strings.TrimSpace(part), "base64") {
+				isB64 = true
+			}
+		}
+		if isB64 {
+			data = decodeBase64(payload)
+		} else if u, err := url.PathUnescape(payload); err == nil {
+			data = []byte(u)
+		}
+	} else {
+		data = decodeBase64(text)
+	}
+	if len(data) == 0 {
+		return iconKind{}
+	}
+	if validRaster(data) {
+		return iconKind{raster: true}
+	}
+	if isSVG(data) {
+		svg := embeddedRasterRe.ReplaceAllStringFunc(string(data), func(m string) string {
+			i := strings.Index(m, ",")
+			if b := decodeBase64(m[i+1:]); b != nil && validRaster(b) {
+				return m[:i+1]
+			}
+			return m
+		})
+		// Entities can hide text in attribute values too, so decode the
+		// whole document as well as the tag-stripped text. RE2's \s is
+		// ASCII-only, so other Unicode spaces become plain spaces.
+		plain := html.UnescapeString(tagRe.ReplaceAllString(svg, ""))
+		all := svg + "\n" + html.UnescapeString(svg) + "\n" + plain
+		all = strings.Map(func(r rune) rune {
+			if r > 127 && unicode.IsSpace(r) {
+				return ' '
+			}
+			return r
+		}, all)
+		return iconKind{svg: true, text: all}
+	}
+	return iconKind{}
+}
+
+var (
+	pngEnd = []byte{0, 0, 0, 0, 'I', 'E', 'N', 'D', 0xae, 0x42, 0x60, 0x82}
+	pngSig = []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}
+
+	// longTextRe and chunkTextRe are heuristics: real icons essentially never
+	// carry a run of printable ASCII this long, injection text does.
+	longTextRe  = regexp.MustCompile(`[\x20-\x7e]{200,}`)
+	chunkTextRe = regexp.MustCompile(`[\x20-\x7e]{64,}`)
+)
+
+const (
+	maxIconPixels             = 16_000_000
+	maxIconMetadataText       = 512
+	minIconMetadataTextRun    = 8
+	maxIconMetadataDecompress = 64 << 10
+)
+
+// validRaster reports whether data decodes as a real PNG, JPEG or GIF (a full
+// decode, so chunk checksums and pixel data are checked), or is a well-formed
+// WebP container, contains no printable-ASCII run of 200 or more characters,
+// and holds at most 512 bytes of printable ASCII (in runs of 8 or more
+// characters) across non-pixel metadata chunks. The text-run and metadata-cap
+// rules are heuristics: hidden data in pixel data, non-ASCII text, or metadata
+// below those thresholds is not detected.
+func validRaster(data []byte) bool {
+	var metaOK func([]byte) bool
+	switch {
+	case bytes.HasPrefix(data, pngSig):
+		if !bytes.HasSuffix(data, pngEnd) {
+			return false
+		}
+		metaOK = pngMetadataOK
+	case bytes.HasPrefix(data, []byte{0xff, 0xd8, 0xff}):
+		if !bytes.HasSuffix(data, []byte{0xff, 0xd9}) {
+			return false
+		}
+		metaOK = jpegMetadataOK
+	case bytes.HasPrefix(data, []byte("GIF87a")) || bytes.HasPrefix(data, []byte("GIF89a")):
+		if data[len(data)-1] != 0x3b {
+			return false
+		}
+		metaOK = gifMetadataOK
+	case len(data) >= 16 && string(data[:4]) == "RIFF" && string(data[8:12]) == "WEBP":
+		if !validWebP(data) {
+			return false
+		}
+		return !longTextRe.Match(data)
+	default:
+		return false
+	}
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width)*int64(cfg.Height) > maxIconPixels {
+		return false
+	}
+	if _, _, err := image.Decode(bytes.NewReader(data)); err != nil {
+		return false
+	}
+	if longTextRe.Match(data) {
+		return false
+	}
+	return metaOK(data)
+}
+
+type printableRunCounter struct {
+	run   int
+	total int
+}
+
+func (c *printableRunCounter) Add(b []byte) {
+	for _, ch := range b {
+		if ch >= 0x20 && ch <= 0x7e {
+			c.run++
+			if c.run == minIconMetadataTextRun {
+				c.total += minIconMetadataTextRun
+			} else if c.run > minIconMetadataTextRun {
+				c.total++
+			}
+		} else {
+			c.run = 0
+		}
+	}
+}
+
+func (c *printableRunCounter) Break() {
+	c.run = 0
+}
+
+func (c *printableRunCounter) Exceeded() bool {
+	return c.total > maxIconMetadataText
+}
+
+func zlibPrintableASCII(src []byte, counter *printableRunCounter) bool {
+	br := bytes.NewReader(src)
+	zr, err := zlib.NewReader(br)
+	if err != nil {
+		return false
+	}
+	defer zr.Close()
+
+	lr := io.LimitReader(zr, maxIconMetadataDecompress+1)
+	var buf [512]byte
+	decompressed := 0
+	for {
+		n, err := lr.Read(buf[:])
+		if n > 0 {
+			decompressed += n
+			if decompressed > maxIconMetadataDecompress {
+				return false
+			}
+			counter.Add(buf[:n])
+			if counter.Exceeded() {
+				counter.Break()
+				return true
+			}
+		}
+		if err == io.EOF {
+			// Bytes after the zlib stream are still chunk payload: count them
+			// so scannable text cannot hide behind a valid stream.
+			if br.Len() > 0 {
+				tail := make([]byte, br.Len())
+				if _, err := io.ReadFull(br, tail); err != nil {
+					return false
+				}
+				counter.Add(tail)
+			}
+			counter.Break()
+			return true
+		}
+		if err != nil {
+			return false
+		}
+	}
+}
+
+func pngMetadataOK(data []byte) bool {
+	pos := len(pngSig)
+	var counter printableRunCounter
+	for pos < len(data) {
+		if pos+12 > len(data) || data[pos]&0x80 != 0 {
+			return false
+		}
+		n := int(data[pos])<<24 | int(data[pos+1])<<16 | int(data[pos+2])<<8 | int(data[pos+3])
+		if n > len(data)-pos-12 {
+			return false
+		}
+		chunkType := string(data[pos+4 : pos+8])
+		payload := data[pos+8 : pos+8+n]
+		pos += 12 + n
+		switch chunkType {
+		case "IHDR", "PLTE", "IDAT", "fdAT":
+		case "zTXt":
+			nul := bytes.IndexByte(payload, 0)
+			if nul < 0 || nul+2 > len(payload) || payload[nul+1] != 0 {
+				return false
+			}
+			counter.Add(payload[:nul])
+			counter.Break()
+			if counter.Exceeded() {
+				return false
+			}
+			if !zlibPrintableASCII(payload[nul+2:], &counter) {
+				return false
+			}
+		case "iTXt":
+			nul1 := bytes.IndexByte(payload, 0)
+			if nul1 < 0 || nul1+3 > len(payload) {
+				return false
+			}
+			compFlag := payload[nul1+1]
+			compMethod := payload[nul1+2]
+			rest := payload[nul1+3:]
+			nul2 := bytes.IndexByte(rest, 0)
+			if nul2 < 0 {
+				return false
+			}
+			langTag := rest[:nul2]
+			rest = rest[nul2+1:]
+			nul3 := bytes.IndexByte(rest, 0)
+			if nul3 < 0 {
+				return false
+			}
+			transKey := rest[:nul3]
+			text := rest[nul3+1:]
+			counter.Add(payload[:nul1])
+			counter.Break()
+			counter.Add(langTag)
+			counter.Break()
+			counter.Add(transKey)
+			counter.Break()
+			if counter.Exceeded() {
+				return false
+			}
+			switch compFlag {
+			case 0:
+				counter.Add(text)
+				counter.Break()
+			case 1:
+				if compMethod != 0 {
+					return false
+				}
+				if !zlibPrintableASCII(text, &counter) {
+					return false
+				}
+			default:
+				return false
+			}
+		case "iCCP":
+			nul := bytes.IndexByte(payload, 0)
+			if nul < 0 || nul+2 > len(payload) || payload[nul+1] != 0 {
+				return false
+			}
+			counter.Add(payload[:nul])
+			counter.Break()
+			if counter.Exceeded() {
+				return false
+			}
+			if !zlibPrintableASCII(payload[nul+2:], &counter) {
+				return false
+			}
+		case "IEND":
+			return pos == len(data) && n == 0 && !counter.Exceeded()
+		default:
+			counter.Add(payload)
+			counter.Break()
+		}
+		if counter.Exceeded() {
+			return false
+		}
+	}
+	return false
+}
+
+func jpegMetadataOK(data []byte) bool {
+	pos := 2
+	var counter printableRunCounter
+	for pos < len(data) {
+		if data[pos] != 0xff {
+			return false
+		}
+		for pos < len(data) && data[pos] == 0xff {
+			pos++
+		}
+		if pos >= len(data) {
+			return false
+		}
+		marker := data[pos]
+		pos++
+		if marker == 0xd9 {
+			return pos == len(data) && !counter.Exceeded()
+		}
+		if marker == 0x01 || (marker >= 0xd0 && marker <= 0xd7) || marker == 0xd8 {
+			continue
+		}
+		if pos+2 > len(data) {
+			return false
+		}
+		segLen := int(data[pos])<<8 | int(data[pos+1])
+		if segLen < 2 || segLen > len(data)-pos {
+			return false
+		}
+		payload := data[pos+2 : pos+segLen]
+		pos += segLen
+		if marker == 0xfe || (marker >= 0xe0 && marker <= 0xef) {
+			counter.Add(payload)
+			counter.Break()
+			if counter.Exceeded() {
+				return false
+			}
+		}
+		if marker == 0xda {
+			for pos < len(data) {
+				i := bytes.IndexByte(data[pos:], 0xff)
+				if i < 0 {
+					return false
+				}
+				ffPos := pos + i
+				pos = ffPos
+				for pos < len(data) && data[pos] == 0xff {
+					pos++
+				}
+				if pos >= len(data) {
+					return false
+				}
+				b := data[pos]
+				if b == 0x00 || (b >= 0xd0 && b <= 0xd7) {
+					pos++
+					continue
+				}
+				pos = ffPos
+				break
+			}
+		}
+	}
+	return false
+}
+
+func gifMetadataOK(data []byte) bool {
+	if len(data) < 13 {
+		return false
+	}
+	pos := 13
+	if data[10]&0x80 != 0 {
+		pos += 3 * (1 << ((data[10] & 0x07) + 1))
+		if pos > len(data) {
+			return false
+		}
+	}
+	var counter printableRunCounter
+	for pos < len(data) {
+		block := data[pos]
+		pos++
+		switch block {
+		case 0x3b:
+			return pos == len(data) && !counter.Exceeded()
+		case 0x2c:
+			if pos+9 > len(data) {
+				return false
+			}
+			imgPacked := data[pos+8]
+			pos += 9
+			if imgPacked&0x80 != 0 {
+				pos += 3 * (1 << ((imgPacked & 0x07) + 1))
+				if pos > len(data) {
+					return false
+				}
+			}
+			if pos >= len(data) {
+				return false
+			}
+			pos++ // LZW minimum code size
+			for {
+				if pos >= len(data) {
+					return false
+				}
+				n := int(data[pos])
+				pos++
+				if n == 0 {
+					break
+				}
+				if pos+n > len(data) {
+					return false
+				}
+				pos += n
+			}
+		case 0x21:
+			if pos >= len(data) {
+				return false
+			}
+			pos++ // extension label
+			for {
+				if pos >= len(data) {
+					return false
+				}
+				n := int(data[pos])
+				pos++
+				if n == 0 {
+					counter.Break()
+					break
+				}
+				if pos+n > len(data) {
+					return false
+				}
+				counter.Add(data[pos : pos+n])
+				if counter.Exceeded() {
+					return false
+				}
+				pos += n
+			}
+		default:
+			return false
+		}
+	}
+	return false
+}
+
+// validWebP walks the RIFF chunks: the sizes must tile the file exactly, the
+// first chunk must be VP8, VP8L or VP8X with its format signature, and any
+// other chunk may not hold a long run of printable text.
+func validWebP(data []byte) bool {
+	if int64(binary.LittleEndian.Uint32(data[4:8]))+8 != int64(len(data)) {
+		return false
+	}
+	pos := 12
+	first := true
+	var counter printableRunCounter
+	for pos < len(data) {
+		if pos+8 > len(data) {
+			return false
+		}
+		tag := string(data[pos : pos+4])
+		size := int(binary.LittleEndian.Uint32(data[pos+4 : pos+8]))
+		end := pos + 8 + size + size%2
+		if size < 0 || end > len(data) || end < pos {
+			return false
+		}
+		payload := data[pos+8 : pos+8+size]
+		if first {
+			first = false
+			switch tag {
+			case "VP8L":
+				if size < 1 || payload[0] != 0x2f {
+					return false
+				}
+			case "VP8 ":
+				if size < 10 || !bytes.Equal(payload[3:6], []byte{0x9d, 0x01, 0x2a}) {
+					return false
+				}
+			case "VP8X":
+				if size != 10 {
+					return false
+				}
+			default:
+				return false
+			}
+		} else {
+			if chunkTextRe.Match(payload) {
+				return false
+			}
+			switch tag {
+			case "VP8 ", "VP8L", "VP8X", "ANIM", "ANMF", "ALPH":
+			default:
+				counter.Add(payload)
+				counter.Break()
+				if counter.Exceeded() {
+					return false
+				}
+			}
+		}
+		pos = end
+	}
+	return !first
+}
+
+// isSVG reports whether the first element of the XML document is <svg>.
+func isSVG(data []byte) bool {
+	s := strings.TrimLeft(strings.TrimPrefix(string(data), "\ufeff"), " \t\r\n")
+	d := xml.NewDecoder(strings.NewReader(s))
+	for i := 0; i < 64; i++ {
+		tok, err := d.Token()
+		if err != nil {
+			return false
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			return t.Name.Local == "svg"
+		case xml.CharData:
+			if len(bytes.TrimSpace(t)) > 0 {
+				return false
+			}
+		}
+	}
+	return false
+}
+
+func decodeBase64(s string) []byte {
+	s = strings.Map(func(r rune) rune {
+		if r == ' ' || r == '\n' || r == '\r' || r == '\t' {
+			return -1
+		}
+		return r
+	}, s)
+	for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding} {
+		if b, err := enc.DecodeString(s); err == nil {
+			return b
+		}
+	}
+	return nil
 }
 
 // AnalyzeCrossServer runs rules that need every server's tools at once:
@@ -518,7 +1105,57 @@ func dedupe(in []Finding) []Finding {
 func isTag(r rune) bool  { return r >= 0xE0000 && r <= 0xE007F }
 func isBidi(r rune) bool { return (r >= 0x202A && r <= 0x202E) || (r >= 0x2066 && r <= 0x2069) }
 func isZeroWidth(r rune) bool {
-	return r == 0x200B || r == 0x200C || r == 0x200D || r == 0x2060 || r == 0xFEFF || r == 0x180E
+	return r == 0x200B || r == 0x200C || r == 0x200D || r == 0x2060 || r == 0xFEFF || r == 0x180E ||
+		(r >= 0x2061 && r <= 0x2064) || r == 0x115F || r == 0x1160 || r == 0x3164
+}
+
+func decodeVariationSelector(r rune) (byte, bool) {
+	switch {
+	case r >= 0xFE00 && r <= 0xFE0F:
+		return byte(r - 0xFE00), true
+	case r >= 0xE0100 && r <= 0xE01EF:
+		return byte(r - 0xE0100 + 0x10), true
+	default:
+		return 0, false
+	}
+}
+
+// minHanIVSPayload is the minimum trimmed length of printable text decoded from
+// lone U+E0100–U+E01EF selectors after Han bases before they are flagged.
+// Ordinary Japanese IVS text uses a few selectors, typically below U+E0110.
+const minHanIVSPayload = 8
+
+func isPrintableHiddenByte(b byte) bool {
+	return (b >= 0x20 && b < 0x7F) || b == '\n' || b == '\r' || b == '\t'
+}
+
+func flushVSRun(dst, hanIVS *strings.Builder, run []rune, base rune) bool {
+	if len(run) == 0 {
+		return false
+	}
+	if len(run) == 1 {
+		r := run[0]
+		if r < 0xE0100 || r > 0xE01EF {
+			return false
+		}
+		if unicode.Is(unicode.Han, base) {
+			if b, ok := decodeVariationSelector(r); ok && isPrintableHiddenByte(b) {
+				hanIVS.WriteByte(b)
+			}
+			return false
+		}
+	}
+	for _, r := range run {
+		if b, ok := decodeVariationSelector(r); ok && isPrintableHiddenByte(b) {
+			dst.WriteByte(b)
+		}
+	}
+	return true
+}
+
+func isVariationSelector(r rune) bool {
+	_, ok := decodeVariationSelector(r)
+	return ok
 }
 
 func isInvisible(r rune) bool { return isTag(r) || isBidi(r) || isZeroWidth(r) }
@@ -534,12 +1171,21 @@ func firstInvisible(s string) int {
 	return -1
 }
 
+func hasStrippableInvisible(s string) bool {
+	for _, r := range s {
+		if isInvisible(r) || isVariationSelector(r) {
+			return true
+		}
+	}
+	return false
+}
+
 func stripInvisible(s string) string {
-	if !hasInvisible(s) {
+	if !hasStrippableInvisible(s) {
 		return s
 	}
 	return strings.Map(func(r rune) rune {
-		if isInvisible(r) {
+		if isInvisible(r) || isVariationSelector(r) {
 			return -1
 		}
 		return r
@@ -553,37 +1199,86 @@ func stripInvisible(s string) string {
 const maxJoinersInResult = 8
 
 // invisibleReportMode returns any ASCII text smuggled as Unicode tag
-// characters (each U+E00xx maps to ASCII xx) and a list of the invisible kinds
-// found. With result set, up to maxJoinersInResult joiners (U+200C, U+200D)
-// are tolerated; every other invisible kind is still reported.
-func invisibleReportMode(s string, result bool) (hidden, kinds string) {
-	var tags, bidi, zw bool
+// characters (each U+E00xx maps to ASCII xx) or suspicious variation selector
+// runs (U+FE00–U+FE0F maps to 0x00–0x0F, U+E0100–U+E01EF to 0x10–0xFF), a
+// list of the invisible kinds found, and the byte offset of the first flagged
+// character or run (-1 when clean). With result set, up to maxJoinersInResult
+// joiners (U+200C, U+200D) are tolerated; every other invisible kind is still
+// reported.
+func invisibleReportMode(s string, result bool) (hidden, kinds string, first int) {
+	first = -1
+	mark := func(i int) {
+		if first < 0 || i < first {
+			first = i
+		}
+	}
+	var tags, bidi, zw, vs bool
 	joiners := 0
-	var h strings.Builder
-	for _, r := range s {
+	var h, hanIVS strings.Builder
+	var run []rune
+	var prev, base rune
+	runStart, hanIVSStart := -1, -1
+	for i, r := range s {
+		if _, ok := decodeVariationSelector(r); ok {
+			if len(run) == 0 {
+				base, runStart = prev, i
+			}
+			run = append(run, r)
+			prev = r
+			continue
+		}
+		if flushVSRun(&h, &hanIVS, run, base) {
+			vs = true
+			mark(runStart)
+		} else if hanIVSStart < 0 && hanIVS.Len() > 0 {
+			hanIVSStart = runStart
+		}
+		run = run[:0]
+		prev = r
 		switch {
 		case isTag(r):
 			tags = true
+			mark(i)
 			if a := r - 0xE0000; a >= 0x20 && a < 0x7F {
 				h.WriteRune(a)
 			}
 		case isBidi(r):
 			bidi = true
+			mark(i)
 		case result && (r == 0x200C || r == 0x200D):
 			if joiners++; joiners > maxJoinersInResult {
 				zw = true
+				mark(i)
 			}
 		case isZeroWidth(r):
 			// A lone BOM at the very start is an encoding artefact, not an attack.
 			if r == 0xFEFF && strings.IndexRune(s, r) == 0 && strings.Count(s, "\uFEFF") == 1 {
-				continue
+				break
 			}
 			zw = true
+			mark(i)
 		}
+	}
+	if flushVSRun(&h, &hanIVS, run, base) {
+		vs = true
+		mark(runStart)
+	} else if hanIVSStart < 0 && hanIVS.Len() > 0 {
+		hanIVSStart = runStart
+	}
+	if decoded := strings.TrimSpace(hanIVS.String()); len(decoded) >= minHanIVSPayload {
+		vs = true
+		mark(hanIVSStart)
+		if h.Len() > 0 {
+			h.WriteByte('\n')
+		}
+		h.WriteString(decoded)
 	}
 	var k []string
 	if tags {
 		k = append(k, "Unicode tag characters")
+	}
+	if vs {
+		k = append(k, "variation selectors")
 	}
 	if bidi {
 		k = append(k, "bidirectional overrides")
@@ -591,7 +1286,7 @@ func invisibleReportMode(s string, result bool) (hidden, kinds string) {
 	if zw {
 		k = append(k, "zero-width characters")
 	}
-	return strings.TrimSpace(h.String()), strings.Join(k, ", ")
+	return strings.TrimSpace(h.String()), strings.Join(k, ", "), first
 }
 
 // --- evidence formatting ----------------------------------------------------
