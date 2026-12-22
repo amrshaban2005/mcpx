@@ -16,6 +16,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Latency histograms now expose every bucket, including `+Inf`, plus sum and count at zero for configured servers at startup and on successful reloads (#290, histogram portion). Existing observations survive reloads, and rejected reloads leave histogram samples unchanged. A server first observed at runtime also gets every bucket, preventing gaps when its first requests are slow. Other labelled counters remain lazy.
+
 - The `method` label of `mcpx_requests_total` now comes from the `Mcp-Method` request header from MCP 2026-07-28. Clients that follow the spec were counted as plain `POST`. The older `X-MCP-Method` header still works, and `Mcp-Method` wins when a request sends both (#296).
 
 - Forwarded requests now use the configured server name in `mcpx_requests_total` and `mcpx_request_duration_ms_*` instead of `server="unknown"`, restoring per-server request counts, latency charts and alerts (#295). After upgrading, new samples previously attributed to `unknown` move to the real server names; historical Prometheus samples are unchanged.

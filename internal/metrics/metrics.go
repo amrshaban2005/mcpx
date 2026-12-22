@@ -68,6 +68,36 @@ func New() *Collector {
 	}
 }
 
+// InitServerLatency creates a complete zero-valued latency histogram for server.
+// Repeated calls preserve existing observations.
+func (c *Collector) InitServerLatency(server string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.initServerLatencyLocked(server)
+}
+
+// initServerLatencyLocked requires c.mu to be held for writing.
+func (c *Collector) initServerLatencyLocked(server string) {
+	if _, ok := c.latencySum[server]; !ok {
+		c.latencySum[server] = &atomic.Int64{}
+	}
+	if _, ok := c.latencyCount[server]; !ok {
+		c.latencyCount[server] = &atomic.Int64{}
+	}
+	if _, ok := c.latencyBuckets[server]; !ok {
+		c.latencyBuckets[server] = make(map[string]*atomic.Int64)
+	}
+	for _, bound := range bucketBounds {
+		key := fmt.Sprintf("%.0f", bound)
+		if _, ok := c.latencyBuckets[server][key]; !ok {
+			c.latencyBuckets[server][key] = &atomic.Int64{}
+		}
+	}
+	if _, ok := c.latencyBuckets[server]["+Inf"]; !ok {
+		c.latencyBuckets[server]["+Inf"] = &atomic.Int64{}
+	}
+}
+
 // RecordRequest records a proxied request with its outcome.
 func (c *Collector) RecordRequest(server, method string, status int, duration time.Duration) {
 	// Request counter
@@ -75,30 +105,19 @@ func (c *Collector) RecordRequest(server, method string, status int, duration ti
 	c.getOrCreateCounter(c.requestsTotal, label).Add(1)
 
 	// Latency histogram
-	us := duration.Microseconds()
-	c.getOrCreateCounter(c.latencySum, server).Add(us)
-	c.getOrCreateCounter(c.latencyCount, server).Add(1)
-
 	ms := float64(duration.Milliseconds())
 	c.mu.Lock()
-	if _, ok := c.latencyBuckets[server]; !ok {
-		c.latencyBuckets[server] = make(map[string]*atomic.Int64)
-	}
+	c.initServerLatencyLocked(server)
+	c.latencySum[server].Add(duration.Microseconds())
+	c.latencyCount[server].Add(1)
 	for _, bound := range bucketBounds {
 		if ms <= bound {
 			key := fmt.Sprintf("%.0f", bound)
-			if _, ok := c.latencyBuckets[server][key]; !ok {
-				c.latencyBuckets[server][key] = &atomic.Int64{}
-			}
 			c.latencyBuckets[server][key].Add(1)
 		}
 	}
 	// +Inf bucket
-	key := "+Inf"
-	if _, ok := c.latencyBuckets[server][key]; !ok {
-		c.latencyBuckets[server][key] = &atomic.Int64{}
-	}
-	c.latencyBuckets[server][key].Add(1)
+	c.latencyBuckets[server]["+Inf"].Add(1)
 	c.mu.Unlock()
 }
 

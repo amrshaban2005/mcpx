@@ -332,6 +332,9 @@ func buildHandlerWith(cfg *config.Config, mc *metrics.Collector, ts *integrity.S
 // limiters carries rate-limit bucket state across reloads (nil: full buckets).
 func assembleHandlerWith(cfg *config.Config, gw *proxy.Gateway, al *audit.Logger, mc *metrics.Collector, limiters *ratelimit.Keeper) http.Handler {
 	mc.SetServersRegistered(int64(len(cfg.Servers)))
+	for _, srv := range cfg.Servers {
+		mc.InitServerLatency(srv.Name)
+	}
 
 	// Build the health checker after the gateway: a stdio server is probed
 	// through the gateway's own client.
