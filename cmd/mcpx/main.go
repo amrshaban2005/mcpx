@@ -68,6 +68,7 @@ func main() {
 	flag.BoolVar(showVersion, "v", false, "print version and exit (shorthand)")
 	watchFlag := flag.Bool("watch", false, "watch config file and hot-reload on change")
 	watchInterval := flag.Duration("watch-interval", 2*time.Second, "config file poll interval when -watch is set")
+	validateFlag := flag.Bool("validate", false, "validate config and exit")
 	flag.Usage = func() { writeUsage(os.Stderr) }
 
 	// Subcommands (scan, help, version). The gateway itself keeps its
@@ -82,6 +83,45 @@ func main() {
 
 	if *showVersion {
 		fmt.Println(versionString())
+		os.Exit(0)
+	}
+
+	if *validateFlag {
+		cfg, err := config.Load(*configPath)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		// Check the listen address without binding a port, before opening
+		// the audit log, so a bad listen value leaves no audit file behind.
+		// It can't tell whether the address can actually be bound.
+		_, port, err := net.SplitHostPort(cfg.Listen)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "listen: %v\n", err)
+			os.Exit(1)
+		}
+		if _, err := net.LookupPort("tcp", port); err != nil {
+			fmt.Fprintf(os.Stderr, "listen: %v\n", err)
+			os.Exit(1)
+		}
+		// Load the config, build the gateway and open the audit log as a
+		// reload does. This creates the audit file when it is missing, like
+		// a real start.
+		al, err := openAudit(cfg)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		// Build the integrity store from the config, like the start path,
+		// so -validate does not warn about a config a real start accepts.
+		ts := integrityStore(cfg)
+		if _, err := buildGateway(cfg, al, newCollector(), ts, nil, stdio.NewManager(), nil); err != nil {
+			_ = al.Close()
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		_ = al.Close()
+		fmt.Printf("config ok: %d server(s)\n", len(cfg.Servers))
 		os.Exit(0)
 	}
 
@@ -107,11 +147,7 @@ func main() {
 	// Tool-schema pin store persists across reloads so the integrity baseline
 	// (and thus rug-pull detection) survives config changes. The mode is read
 	// once at startup.
-	integMode := integrity.ModeOff
-	if cfg.Inspection != nil {
-		integMode = integrity.ParseMode(cfg.Inspection.ToolIntegrity)
-	}
-	ts := integrity.NewStore(integMode)
+	ts := integrityStore(cfg)
 
 	// Circuit-breaker state also persists across reloads (an open breaker
 	// must not reset on SIGHUP); its settings are read once at startup.
@@ -295,6 +331,17 @@ func openAudit(cfg *config.Config) (*audit.Logger, error) {
 		return audit.New(config.AuditConfig{})
 	}
 	return audit.New(*cfg.Audit)
+}
+
+// integrityStore builds the tool-schema pin store from cfg, reading the
+// integrity mode the same way in -validate and at startup so the two paths
+// cannot drift.
+func integrityStore(cfg *config.Config) *integrity.Store {
+	mode := integrity.ModeOff
+	if cfg.Inspection != nil {
+		mode = integrity.ParseMode(cfg.Inspection.ToolIntegrity)
+	}
+	return integrity.NewStore(mode)
 }
 
 // buildHandler builds the handler the process starts with. There is no earlier

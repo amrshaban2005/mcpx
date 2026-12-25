@@ -97,6 +97,7 @@ Setup from scratch: [Running the gateway](docs/gateway.md).
 - Opt-in detection of secrets in what models send to tools and what tools send back.
 - `mcpx suggest` builds an `allow_tools` list from your audit log ([docs](docs/suggest.md)).
 - Reloads its config on `SIGHUP` or with `-watch`.
+- `-validate` checks a config file and exits without starting the gateway.
 
 mcpx is a 0.x project: defaults can still change between releases. It does not sandbox your servers. Pinning does not catch a tool that is bad the first time it is seen, and the gateway's baseline lives in memory ([limits](docs/limits.md)).
 
