@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Security
+
+- Build the Docker image from source with Go 1.27.5, picking up security fixes in `net/http`, `mime/multipart` and `encoding/json`. Only images you build yourself from the Dockerfile in 0.5.0 and earlier are affected; the release binaries and the GHCR image were already built with 1.27.5 (#291).
+
 ## [0.5.0] - 2026-12-22
 
 This release adds `mcpx suggest`, hidden-text checks for Unicode variation selectors in `mcpx scan`, an MCPX015 finding for plain-HTTP OpenAPI spec URLs, Prometheus alert rules, and a batch of fixes to OpenAPI loading, metrics, OAuth discovery and reloads. Read "Upgrading from 0.4.x" before you update a gateway that exports traces.
