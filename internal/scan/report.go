@@ -111,6 +111,8 @@ func (r *Report) WriteText(w io.Writer, o TextOptions) {
 	if len(r.Configs) == 0 {
 		fmt.Fprintln(w, "No MCP client configs found. Pass one explicitly:")
 		fmt.Fprintln(w, "  mcpx scan path/to/claude_desktop_config.json")
+		fmt.Fprintln(w, "Or try a built-in demo:")
+		fmt.Fprintln(w, "  mcpx scan --demo")
 		return
 	}
 	fmt.Fprintln(w, p.bold("Configs"))
@@ -262,7 +264,7 @@ func (r *Report) WriteText(w io.Writer, o TextOptions) {
 	if r.BaselineCreated {
 		fmt.Fprintln(w, p.dim("         Baseline recorded. Re-run with the same --baseline to detect rug pulls."))
 	}
-	if r.Worst() >= SevMedium || c[SevInfo] > 0 {
+	if !r.Demo && (r.Worst() >= SevMedium || c[SevInfo] > 0) {
 		fmt.Fprintf(w, "\n%s Put mcpx in front of these servers to block flagged tools, pin tool\n", p.bold("Next:"))
 		fmt.Fprintln(w, "      definitions, and audit every call:")
 		fmt.Fprintln(w, "        mcpx scan --emit-config > mcpx.yaml; mcpx -c mcpx.yaml")
