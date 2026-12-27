@@ -1,5 +1,5 @@
 // Package ratelimit provides request rate limiting for the MCP gateway.
-// Supports global rate limits and per-tool rate limits.
+// Supports global rate and concurrency limits and per-tool rate limits.
 package ratelimit
 
 import (
@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/time/rate"
@@ -197,17 +198,76 @@ func (r *bytesReader) Read(p []byte) (int, error) {
 	return n, nil
 }
 
+// inFlightTracker is independent of token buckets so even requests admitted
+// with rate limiting disabled count when a later reload enables the cap.
+type inFlightTracker struct {
+	active atomic.Int64
+}
+
+func (f *inFlightTracker) wrap(limit int) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// GET streams are long-lived listeners, not active operations.
+			if r.Method != http.MethodGet {
+				if !f.tryAcquire(limit) {
+					w.Header().Set("Retry-After", "1")
+					httperr.Write(w, http.StatusTooManyRequests, httperr.CodeRateLimited, "rate limit exceeded")
+					return
+				}
+				defer f.active.Add(-1)
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+// tryAcquire claims a slot without queuing. The retry only handles another
+// request changing the count between the capacity check and the increment.
+func (f *inFlightTracker) tryAcquire(limit int) bool {
+	for {
+		n := f.active.Load()
+		if limit > 0 && n >= int64(limit) {
+			return false
+		}
+		if f.active.CompareAndSwap(n, n+1) {
+			return true
+		}
+	}
+}
+
+func effectiveMaxInFlight(cfg *config.RateLimitConfig) int {
+	if cfg == nil || !cfg.Enabled {
+		return 0
+	}
+	return cfg.MaxInFlight
+}
+
 // Keeper hands out the limiter of the current config and carries bucket state
 // over a config reload: a limiter whose settings did not change keeps its
 // tokens, so a reload does not refill buckets that clients have emptied. It is
-// safe for concurrent use; a nil Keeper builds a fresh limiter every time.
+// safe for concurrent use; a nil Keeper builds fresh, independent state.
+// Concurrency tracking is shared independently of the token-bucket config.
 type Keeper struct {
-	mu  sync.Mutex
-	cur *Limiter
+	mu       sync.Mutex
+	cur      *Limiter
+	inFlight inFlightTracker
 }
 
 // NewKeeper returns an empty Keeper.
 func NewKeeper() *Keeper { return &Keeper{} }
+
+// InFlight tracks non-GET requests even when cfg is nil or disabled, and
+// enforces its cap only when enabled. Install it once on the MCP handler chain,
+// inside Global and outside the body limit.
+// Each handler captures its own limit; active counts survive config reloads.
+// A nil Keeper creates an independent tracker for this handler.
+func (k *Keeper) InFlight(cfg *config.RateLimitConfig) func(http.Handler) http.Handler {
+	limit := effectiveMaxInFlight(cfg)
+	if k == nil {
+		return new(inFlightTracker).wrap(limit)
+	}
+	return k.inFlight.wrap(limit)
+}
 
 // For returns the limiter for cfg. The global bucket is reused when rps and
 // burst are unchanged, and the per-tool buckets (and the shared overflow

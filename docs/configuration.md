@@ -47,6 +47,7 @@ rate_limit:
   enabled: true
   rps: 100
   burst: 20
+  max_in_flight: 0
   per_tool: true
   tool_rps: 10
   tool_burst: 5
@@ -265,19 +266,28 @@ What it does not catch is listed in the [security model](security-model.md#data-
 
 ## Rate Limiting
 
-Two token-bucket limits, both optional:
+Two token-bucket limits, both optional, plus an optional global concurrency cap:
 
 ```yaml
 rate_limit:
   enabled: true
   rps: 100          # global requests per second, all clients together (must be above 0)
   burst: 20         # bucket size (must be above 0)
+  max_in_flight: 0  # concurrent non-GET requests; 0 or unset = no cap (must not be negative)
   per_tool: true    # also limit each tool name separately
   tool_rps: 10      # per-tool rate; 0 or unset = use rps (must be finite and not negative)
   tool_burst: 5     # per-tool bucket size; 0 or unset = use burst (must not be negative)
 ```
 
 A request over a limit gets `429` with a `Retry-After: 1` header. The global limit protects all backends and runs before the request body is read. The per-tool limit has to parse the body to find the tool name, so it runs after the [request size limit](transports.md#size-limits).
+
+`max_in_flight` caps active non-GET requests across all clients, tools and servers when `rate_limit.enabled` is true. `0` or unset means no cap. Negative values are invalid even when disabled.
+
+The cap runs after the global token bucket and before body reading. Full capacity gets an immediate `429` (`rate_limited`), with no queue, and increments `mcpx_rate_limit_hits_total`. The global token is still consumed.
+
+GET streams are excluded. Streamed POSTs hold a slot until their handler finishes; slots are released once on completion, cancellation or an applicable timeout. Existing [transport timeout rules](transports.md) apply: `request_timeout` does not end an SSE stream after it starts.
+
+Counts survive reloads and include requests admitted while rate limiting was disabled or absent. New requests use the new cap; existing requests continue. Lowering the cap blocks new requests until the count falls below it. Rejected reloads keep the running configuration.
 
 `rps` and `tool_rps` must be finite numbers: both fail the load when set to `.nan` or `.inf` (YAML parses both as floats), because NaN compares false against every bound and infinity is no limit at all. A negative `tool_rps` or `tool_burst` also fails the load, with the key named in the error. Setting `tool_rps` or `tool_burst` to `0` (or leaving them unset) means "use the global `rps` and `burst`".
 

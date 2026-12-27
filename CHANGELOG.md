@@ -18,6 +18,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `rate_limit.max_in_flight` adds an optional global cap on active non-GET requests (0 or unset = off), with immediate `429` rejection when full. Standalone GET streams are excluded; streamed POST replies hold a slot until they end. Active counts survive reloads, including requests admitted while rate limiting was disabled (#340).
+
 - `mcpx scan --format markdown` renders findings as GitHub-Flavored Markdown (untrusted text is wrapped in code spans with escaped pipes so GitHub leaves it literal; INFO findings fold into `<details>`). `--markdown-out <path>` writes the same Markdown report to a file alongside any stdout format without running a second scan; write errors warn on stderr and leave the exit code unchanged (#215).
 
 - Warn at startup and on reload when `cors.allowed_origins` is set while `cors.enabled` is not `true` (#219).

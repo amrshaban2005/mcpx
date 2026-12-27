@@ -441,7 +441,7 @@ func assembleHandlerWith(cfg *config.Config, gw *proxy.Gateway, al *audit.Logger
 	// reloads, so /health and mcpx_uptime_seconds agree (#298).
 	checker := health.NewChecker(healthServers, version, mc.StartTime())
 
-	// Assemble middleware chain (outermost first): CORS -> Metrics -> Auth -> Global rate limit -> Body limit -> Per-tool rate limit -> Gateway.
+	// Assemble middleware chain (outermost first): CORS -> Metrics -> Auth -> Global rate limit -> Concurrency tracking -> Body limit -> Per-tool rate limit -> Gateway.
 	var handler http.Handler
 	if gw != nil {
 		handler = gw
@@ -464,6 +464,9 @@ func assembleHandlerWith(cfg *config.Config, gw *proxy.Gateway, al *audit.Logger
 	if gw != nil {
 		handler = gw.LimitRequestBody(handler)
 	}
+	// Always track active operations, including while rate limiting is off,
+	// so enabling a cap on reload includes requests already running.
+	handler = limiters.InFlight(cfg.RateLimit)(handler)
 	if rl != nil {
 		handler = rl.Global()(handler)
 	}
