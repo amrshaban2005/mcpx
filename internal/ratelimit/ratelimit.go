@@ -89,13 +89,13 @@ func (l *Limiter) PerTool() func(http.Handler) http.Handler {
 			return next
 		}
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Body != nil {
-				body, err := io.ReadAll(r.Body)
-				if err != nil {
-					httperr.Write(w, http.StatusBadRequest, httperr.CodeBadRequest, "failed to read request")
-					return
-				}
-				r.Body = io.NopCloser(newBytesReader(body))
+			body, err := readBodyAndReset(r)
+			if err != nil {
+				httperr.Write(w, http.StatusBadRequest, httperr.CodeBadRequest, "failed to read request body")
+				return
+			}
+
+			if body != nil {
 				req, _ := mcp.ParseRequest(body)
 				if req != nil && req.Method == mcp.MethodToolsCall {
 					tc, _ := mcp.ParseToolCall(req)
@@ -207,8 +207,20 @@ type inFlightTracker struct {
 func (f *inFlightTracker) wrap(limit int) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			// GET streams are long-lived listeners, not active operations.
-			if r.Method != http.MethodGet {
+			// The body limit has already buffered this request. Classify that
+			// bounded copy before admission so slow uploads hold no slots and
+			// responses and notifications can unblock calls at a full cap.
+			body, err := readBodyAndReset(r)
+			if err != nil {
+				httperr.Write(w, http.StatusBadRequest, httperr.CodeBadRequest, "failed to read request body")
+				return
+			}
+
+			if r.Method == http.MethodGet && len(body) > 0 {
+				httperr.Write(w, http.StatusBadRequest, httperr.CodeBadRequest, "GET requests must not have a body")
+				return
+			}
+			if mcp.RequiresInFlightSlot(body) {
 				if !f.tryAcquire(limit) {
 					w.Header().Set("Retry-After", "1")
 					httperr.Write(w, http.StatusTooManyRequests, httperr.CodeRateLimited, "rate limit exceeded")
@@ -242,6 +254,20 @@ func effectiveMaxInFlight(cfg *config.RateLimitConfig) int {
 	return cfg.MaxInFlight
 }
 
+func readBodyAndReset(r *http.Request) ([]byte, error) {
+	if r.Body == nil {
+		return nil, nil
+	}
+
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		return nil, err
+	}
+
+	r.Body = io.NopCloser(newBytesReader(body))
+	return body, nil
+}
+
 // Keeper hands out the limiter of the current config and carries bucket state
 // over a config reload: a limiter whose settings did not change keeps its
 // tokens, so a reload does not refill buckets that clients have emptied. It is
@@ -256,9 +282,11 @@ type Keeper struct {
 // NewKeeper returns an empty Keeper.
 func NewKeeper() *Keeper { return &Keeper{} }
 
-// InFlight tracks non-GET requests even when cfg is nil or disabled, and
-// enforces its cap only when enabled. Install it once on the MCP handler chain,
-// inside Global and outside the body limit.
+// InFlight tracks JSON-RPC requests even when cfg is nil or disabled, and
+// enforces its cap only when enabled. Responses, notifications and empty
+// listener or teardown messages are exempt. GET bodies are rejected.
+// Install it once after the body limit has read and bounded the entire body,
+// and before PerTool. Global must run before the body limit.
 // Each handler captures its own limit; active counts survive config reloads.
 // A nil Keeper creates an independent tracker for this handler.
 func (k *Keeper) InFlight(cfg *config.RateLimitConfig) func(http.Handler) http.Handler {

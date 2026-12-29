@@ -143,8 +143,9 @@ rate_limit:
   enabled: true
   rps: 100            # global requests per second
   burst: 20           # burst capacity
-  max_in_flight: 0    # concurrent non-GET requests; 0 = off
-  # GET streams are not counted; streamed POST replies hold a slot until they end.
+  max_in_flight: 0    # concurrent JSON-RPC requests (method and id); 0 = off
+  # Responses/notifications and bodyless GET/DELETE take no slot. GET bodies get 400.
+  # Streamed POST requests hold their slots until they end.
   per_tool: true      # also rate limit per tool name
   tool_rps: 10        # per-tool requests per second
   tool_burst: 5       # per-tool burst

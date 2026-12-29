@@ -21,8 +21,8 @@ Outermost first:
 3. Tracing (only when enabled)
 4. Auth
 5. Global rate limit
-6. In-flight tracking (always active for non-GET requests; enforces `rate_limit.max_in_flight` when enabled)
-7. Request body limit (`limits.max_request_bytes`)
+6. Request body limit (`limits.max_request_bytes`): read the complete bounded body
+7. In-flight classification and tracking (JSON-RPC requests only; enforces `rate_limit.max_in_flight` when enabled)
 8. Per-tool rate limit
 9. Gateway: policy, then cache, then circuit breaker, then proxy to the backend, with an audit entry for the result
 
