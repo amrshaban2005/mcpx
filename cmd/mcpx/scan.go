@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"flag"
@@ -50,9 +51,10 @@ Flags:
 func runScan(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("mcpx scan", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	format := fs.String("format", "text", "output format: text, json, or sarif")
+	format := fs.String("format", "text", "output format: text, json, sarif, or markdown")
+	markdownOut := fs.String("markdown-out", "", "also write a Markdown report to this file from the same scan result (write failures only warn on stderr)")
 	failOn := fs.String("fail-on", "high", "exit 1 when a finding is at or above this severity (info, low, medium, high, critical, or none)")
-	minSev := fs.String("min-severity", "info", "text output: hide findings below this severity (they still count in the summary)")
+	minSev := fs.String("min-severity", "info", "text and markdown output: hide findings below this severity (they still count in the summary)")
 	baseline := fs.String("baseline", "", "baseline file of tool hashes and per-server sizes; created on first run, later scans flag changed tools (rug pulls) and report size deltas")
 	updateBaseline := fs.Bool("update-baseline", false, "with --baseline: re-pin changed tools and update stored sizes to their current definitions")
 	emitConfig := fs.Bool("emit-config", false, "write an mcpx.yaml that fronts the scanned servers and denies high/critical tools, instead of a report")
@@ -79,9 +81,9 @@ func runScan(args []string, stdout, stderr io.Writer) int {
 
 	*format = strings.ToLower(*format)
 	switch *format {
-	case "text", "json", "sarif":
+	case "text", "json", "sarif", "markdown":
 	default:
-		fmt.Fprintf(stderr, "mcpx scan: unknown --format %q (want text, json, or sarif)\n", *format)
+		fmt.Fprintf(stderr, "mcpx scan: unknown --format %q (want text, json, sarif, or markdown)\n", *format)
 		return scanExitError
 	}
 	failThreshold, failNever := scan.Severity(0), strings.EqualFold(*failOn, "none")
@@ -123,6 +125,7 @@ func runScan(args []string, stdout, stderr io.Writer) int {
 
 	outOpts := scanOutput{
 		format:        *format,
+		markdownOut:   *markdownOut,
 		failThreshold: failThreshold,
 		failNever:     failNever,
 		minSeverity:   minSeverity,
@@ -178,6 +181,7 @@ func runScan(args []string, stdout, stderr io.Writer) int {
 
 type scanOutput struct {
 	format        string
+	markdownOut   string
 	failThreshold scan.Severity
 	failNever     bool
 	minSeverity   scan.Severity
@@ -198,6 +202,8 @@ func writeScanReport(rep *scan.Report, stdout, stderr io.Writer, o scanOutput) i
 		err = rep.WriteJSON(out)
 	case o.format == "sarif":
 		err = rep.WriteSARIF(out)
+	case o.format == "markdown":
+		err = rep.WriteMarkdown(out, scan.MarkdownOptions{MinSeverity: o.minSeverity})
 	default:
 		rep.WriteText(out, scan.TextOptions{
 			Color:       !o.noColor && scan.ColorEnabled(stdout),
@@ -207,6 +213,11 @@ func writeScanReport(rep *scan.Report, stdout, stderr io.Writer, o scanOutput) i
 	}
 	if err == nil {
 		err = out.err
+	}
+	if o.markdownOut != "" {
+		if mdErr := writeMarkdownFile(rep, o.markdownOut, scan.MarkdownOptions{MinSeverity: o.minSeverity}); mdErr != nil {
+			fmt.Fprintf(stderr, "mcpx scan: writing --markdown-out %s: %v\n", scan.SafeText(o.markdownOut), mdErr)
+		}
 	}
 	if err != nil {
 		fmt.Fprintf(stderr, "mcpx scan: writing output: %v\n", err)
@@ -237,6 +248,22 @@ func writeScanReport(rep *scan.Report, stdout, stderr io.Writer, o scanOutput) i
 		return scanExitError
 	}
 	return scanExitOK
+}
+
+// writeMarkdownFile renders the Markdown report into memory first so a render
+// error never touches path, then writes directly to preserve symlinks and modes.
+func writeMarkdownFile(rep *scan.Report, path string, opts scan.MarkdownOptions) error {
+	return writeMarkdownWith(path, func(w io.Writer) error {
+		return rep.WriteMarkdown(w, opts)
+	})
+}
+
+func writeMarkdownWith(path string, render func(io.Writer) error) error {
+	var buf bytes.Buffer
+	if err := render(&buf); err != nil {
+		return err
+	}
+	return os.WriteFile(path, buf.Bytes(), 0o644) //nolint:gosec // user-specified output path
 }
 
 // errLine formats a scan.Run error; it can carry config or baseline paths.
