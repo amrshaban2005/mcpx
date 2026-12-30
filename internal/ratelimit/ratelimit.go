@@ -283,8 +283,9 @@ type Keeper struct {
 func NewKeeper() *Keeper { return &Keeper{} }
 
 // InFlight tracks JSON-RPC requests even when cfg is nil or disabled, and
-// enforces its cap only when enabled. Responses, notifications and empty
-// listener or teardown messages are exempt. GET bodies are rejected.
+// enforces its cap only when enabled. Responses, id-less notifications/
+// messages and empty listener or teardown messages are exempt. Other methods
+// count even without an id. GET bodies are rejected.
 // Install it once after the body limit has read and bounded the entire body,
 // and before PerTool. Global must run before the body limit.
 // Each handler captures its own limit; active counts survive config reloads.

@@ -272,7 +272,8 @@ func ParseRequest(data []byte) (*Request, error) {
 }
 
 // RequiresInFlightSlot reports whether the body requires a concurrency
-// slot. Empty bodies, clear notifications and responses are exempt.
+// slot. Empty bodies, clear id-less notifications/ messages and responses
+// are exempt. Other methods count even without an id.
 // Ambiguous or invalid messages are counted conservatively.
 // A batch containing any non-exempt message takes one slot,
 // without adding support for batch execution.
@@ -307,8 +308,8 @@ func RequiresInFlightSlot(body []byte) bool {
 	return !isExemptMessage(body)
 }
 
-// isExemptMessage reports whether a JSON-RPC message is clearly
-// a notification or response that does not require a concurrency slot.
+// isExemptMessage reports whether a JSON-RPC message is clearly an id-less
+// notifications/ message or a response that needs no concurrency slot.
 func isExemptMessage(body []byte) bool {
 	body = bytes.Trim(body, " \t\r\n")
 
@@ -336,8 +337,8 @@ func isExemptMessage(body []byte) bool {
 		return false
 	}
 
-	// A notification has a valid method but no id,
-	// result or error.
+	// Only the notifications/ namespace can be exempt without an id.
+	// Other methods must count even when a client leaves out the id.
 	if len(msg.Method) > 0 {
 		var method string
 
@@ -345,7 +346,8 @@ func isExemptMessage(body []byte) bool {
 			len(msg.Result) == 0 &&
 			len(msg.Error) == 0 &&
 			json.Unmarshal(msg.Method, &method) == nil &&
-			ValidMethod(method)
+			ValidMethod(method) &&
+			strings.HasPrefix(method, "notifications/")
 	}
 
 	// A response has a string or numeric id and

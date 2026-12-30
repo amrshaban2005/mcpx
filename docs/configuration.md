@@ -281,11 +281,11 @@ rate_limit:
 
 A request over a limit gets `429` with a `Retry-After: 1` header. The global limit protects all backends and runs before the request body is read. The per-tool limit has to parse the body to find the tool name, so it runs after the [request size limit](transports.md#size-limits).
 
-`max_in_flight` caps active JSON-RPC requests (messages with a `method` and an `id`) across all clients, tools and servers when `rate_limit.enabled` is true. `0` or unset means no cap. Negative values are invalid even when disabled.
+`max_in_flight` caps active JSON-RPC calls across all clients, tools and servers when `rate_limit.enabled` is true. Methods outside `notifications/` count even without an `id`, including `tools/call` and `ping`. `0` or unset means no cap. Negative values are invalid even when disabled.
 
 The global token bucket runs first, then the body-size check reads the complete body. The cap classifies that bounded body before the per-tool limiter, so slow uploads hold no slots. Full capacity gets an immediate `429` (`rate_limited`), with no queue, and increments `mcpx_rate_limit_hits_total`. The global token is still consumed.
 
-Responses, notifications, bodyless GET listeners and bodyless session DELETEs take no slot. GETs with a body are rejected with `400`; a DELETE carrying a JSON-RPC request is counted. A batch containing a request is not exempt; existing batch rejection still applies. Ambiguous or malformed messages receive no exemption. Streamed POST requests hold their slot until the handler finishes, with one release on completion, cancellation or an applicable timeout. Existing [transport timeout rules](transports.md) apply: `request_timeout` does not end a started SSE stream.
+Responses, valid id-less methods starting exactly with `notifications/`, bodyless GET listeners and bodyless session DELETEs take no slot. GETs with a body are rejected with `400`; a DELETE carrying a JSON-RPC call is counted. A batch containing a non-exempt call is counted even if its ID is missing; existing batch rejection still applies. Ambiguous or malformed messages receive no exemption. Streamed POST calls hold their slot until the handler finishes, with one release on completion, cancellation or an applicable timeout. Existing [transport timeout rules](transports.md) apply: `request_timeout` does not end a started SSE stream.
 
 Counts survive reloads and include requests admitted while rate limiting was disabled or absent. New requests use the new cap; existing requests continue. Lowering the cap blocks new requests until the count falls below it. Rejected reloads keep the running configuration.
 

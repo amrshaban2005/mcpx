@@ -22,7 +22,7 @@ Outermost first:
 4. Auth
 5. Global rate limit
 6. Request body limit (`limits.max_request_bytes`): read the complete bounded body
-7. In-flight classification and tracking (JSON-RPC requests only; enforces `rate_limit.max_in_flight` when enabled)
+7. In-flight classification and tracking (`rate_limit.max_in_flight` when enabled; exempts responses, id-less `notifications/` and empty control messages)
 8. Per-tool rate limit
 9. Gateway: policy, then cache, then circuit breaker, then proxy to the backend, with an audit entry for the result
 
