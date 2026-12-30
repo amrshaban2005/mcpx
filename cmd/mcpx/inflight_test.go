@@ -687,12 +687,22 @@ func TestMaxInFlightGatewayUploadBeforeAdmission(t *testing.T) {
 }
 
 func TestMaxInFlightGatewayGETBodyRejected(t *testing.T) {
-	for _, full := range []bool{false, true} {
-		t.Run(fmt.Sprintf("full_%t", full), func(t *testing.T) {
-			rig := newInFlightGateway(t)
+	for _, tc := range []struct {
+		name string
+		cfg  *config.RateLimitConfig
+		full bool
+	}{
+		{"cap available", &config.RateLimitConfig{Enabled: true, RPS: 1000, Burst: 1000, MaxInFlight: 1}, false},
+		{"cap full", &config.RateLimitConfig{Enabled: true, RPS: 1000, Burst: 1000, MaxInFlight: 1}, true},
+		{"zero cap", &config.RateLimitConfig{Enabled: true, RPS: 1000, Burst: 1000}, false},
+		{"rate limiting disabled", &config.RateLimitConfig{MaxInFlight: 1}, false},
+		{"rate limit absent", nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newInFlightGatewayWithConfig(t, func(cfg *config.Config) { cfg.RateLimit = tc.cfg })
 			var held *http.Response
 			var heldState *inFlightRequest
-			if full {
+			if tc.full {
 				held, heldState = rig.request(t, rig.ctx, http.MethodPost, true)
 				defer held.Body.Close()
 				readInFlightSSE(t, held)
@@ -702,13 +712,36 @@ func TestMaxInFlightGatewayGETBodyRejected(t *testing.T) {
 			if !strings.Contains(body, "GET requests must not have a body") {
 				t.Fatalf("wrong GET rejection: %s", body)
 			}
-			if full {
+			if tc.full {
 				rig.assertFull(t)
 				finishInFlightSSE(t, held, heldState)
 			}
 			resp, state = rig.request(t, rig.ctx, http.MethodPost, false)
 			assertInFlightResponse(t, resp, state, http.StatusOK, true)
 		})
+	}
+}
+
+func TestMaxInFlightGatewayAdmissionBeforePerTool(t *testing.T) {
+	rig := newInFlightGatewayWithConfig(t, func(cfg *config.Config) {
+		cfg.RateLimit.PerTool = true
+		cfg.RateLimit.ToolRPS = 0.001
+		cfg.RateLimit.ToolBurst = 1
+	})
+	held, heldState := rig.request(t, rig.ctx, http.MethodPost, true)
+	defer held.Body.Close()
+	readInFlightSSE(t, held)
+	other := strings.Replace(inFlightCallBody, `"name":"slow"`, `"name":"other"`, 1)
+	resp, state := rig.requestBody(t, rig.ctx, http.MethodPost, false, strings.NewReader(other), newInFlightRequest())
+	assertInFlightResponse(t, resp, state, http.StatusTooManyRequests, false)
+	finishInFlightSSE(t, held, heldState)
+
+	// A cap rejection must not consume this tool's only token. With PerTool
+	// outside InFlight, the previous request spends it before being rejected.
+	rig.check(t, other, http.StatusOK)
+	body := rig.check(t, other, http.StatusTooManyRequests)
+	if !strings.Contains(body, `"message":"rate limit exceeded for tool: other"`) {
+		t.Fatalf("want per-tool rejection after the admitted call spent its token: %s", body)
 	}
 }
 
